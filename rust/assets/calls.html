@@ -399,5 +399,8 @@ showDir();
 $('gran').value=gran;$('view').value=view;
 window.__cg={D,STEPS,build,collapse,execScene,orderKeys,get state(){return{view,gran,focus,execFid,curE,curNG}}};
 window.addEventListener('resize',fit);
-render();
+const report=()=>{if(parent!==window)parent.postMessage({chartedcode:1,type:'state',function:focus&&FN.has(focus)?focus:'',label:focus&&FN.has(focus)?fname(focus):''},'*')};
+addEventListener('message',e=>{const m=e.data;if(e.source===parent&&m&&m.chartedcode===1&&m.type==='show'&&typeof m.function==='string'&&FN.has(m.function)){view='graph';$('view').value='graph';gran='function';$('gran').value='function';setFocus(m.function)}});
+const baseSetFocus=setFocus;setFocus=id=>{baseSetFocus(id);report()};
+render().then(report);
 </script></body></html>

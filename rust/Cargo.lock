@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "chartedcode_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ignore",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "chartedcode_python"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chartedcode_core",
  "pyo3",

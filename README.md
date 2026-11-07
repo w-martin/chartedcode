@@ -2,15 +2,18 @@
 
 Diagrams for Python projects: **class**, **call** and **control-flow** diagrams, drawn as self-contained HTML by a small, deterministic Rust program.
 
-Point it at a file or a directory. It reads the source (it never runs it), works out how the code fits together, and writes one HTML file per diagram. Each file holds its data, the layout engine and the viewer, so it opens in any browser, works offline, and needs no Graphviz or other renderer installed.
+Point it at a file or a directory. It reads the source (it never runs it), works out how the code fits together, and writes the diagrams as HTML. Each file holds its data, the layout engine and the viewer, so it opens in any browser, works offline, and needs no Graphviz or other renderer installed.
 
 ```console
+$ chartedcode src/ --open         # everything, in one directory, opened at its front page
 $ chartedcode classes src/        # class diagram
 $ chartedcode calls src/          # call graph
 $ chartedcode flow src/           # control-flow graph of each function
 wrote src-flow.chartedcode.html
-$ chartedcode all src/ -o out/    # all of them, plus the analysis as JSON and a manifest
+$ chartedcode all src/ -o out/    # the same as the first line, with a chosen directory
 ```
+
+`chartedcode PATH` is short for `chartedcode all PATH`. (A path named `classes`, `calls`, `flow`, `all` or `help` needs a `./` in front.)
 
 ## Install
 
@@ -51,18 +54,31 @@ The control-flow graph of each function (and of a module's top-level code): basi
 
 Approximations, so the diagram can be read correctly: any statement in a `try` body may raise (one `exception` edge from the body to each handler), context managers do not branch, and boolean operators, conditional expressions and comprehensions do not split a block.
 
+## The front page
+
+```console
+$ chartedcode src/ --open
+wrote 5 files and manifest.json to src-chartedcode
+start at src-chartedcode/index.html
+```
+
+`index.html` is where to start. A fixed bar offers **Summary**, **Classes**, **Calls** and **Flow**; each diagram page loads the first time its tab is chosen and stays loaded after that. The summary shows the totals and three lists of ten functions (most complex, most calls made, most calls not traced); choosing one opens it. Two buttons at the top right, always present and enabled once a function is shown, switch between the call graph and the control flow of that function. `--open` uses `$BROWSER` if it is set, and otherwise the system's opener (`open`, `xdg-open`, `start`); if it cannot start, the files are still written and the command says so. The front page reads `theme=light|dark` and `view=summary|classes|calls|flow` from its URL fragment.
+
+The diagram pages keep working on their own: each can be opened directly, and each is still one file.
+
 ## Every diagram at once, for CI
 
 ```console
 $ chartedcode all src/ -o out/
-wrote 4 files and manifest.json to out/
+wrote 5 files and manifest.json to out/
+start at out/index.html
 ```
 
-`out/` holds `classes.html`, `calls.html`, `flow.html`, `analysis.json` and `manifest.json`. The names are fixed, so whatever collects them does not need to know the project. The manifest lists each file with its size and SHA-256, the tool and schema versions, and some totals (files analysed, classes, functions, call edges, untraced calls, the highest complexity); it has no timestamps, so the same input gives a byte-identical directory. `analysis.json` is the complete analysis, including control flow, whatever `--min-complexity` does to the flow page.
+`out/` holds `index.html`, `classes.html`, `calls.html`, `flow.html`, `analysis.json` and `manifest.json`. The names are fixed, so whatever collects them does not need to know the project. The manifest lists each file with its size and SHA-256, the tool and schema versions, and some totals (files analysed, classes, functions, call edges, untraced calls, the highest complexity); it has no timestamps, so the same input gives a byte-identical directory. `analysis.json` is the complete analysis, including control flow, whatever `--min-complexity` does to the flow page.
 
 ## Embedding the pages
 
-Each page is one file with no external requests, no cookies and no browser storage, and it renders inside `<iframe sandbox="allow-scripts">`. A host chooses how a page opens through the URL fragment (`page.html#embed=1&theme=dark`). A page reads `embed` and `theme` again if the fragment changes after load; the other options are read once, when the page opens. There is no other way to drive a page from outside.
+Each page is one file with no external requests, no cookies and no browser storage, and when served over HTTP it renders inside `<iframe sandbox="allow-scripts">`. (The front page needs `allow-same-origin` as well for the pages beside it, because Chrome will not load a `file:` page into an opaque-origin frame.) A host chooses how a page opens through the URL fragment (`page.html#embed=1&theme=dark`). A page reads `embed` and `theme` again if the fragment changes after load; the other options are read once, when the page opens. Apart from that, the front page can ask `calls.html` and `flow.html` to show a function with `postMessage({chartedcode: 1, type: "show", function: id})` from their parent frame, and they answer with `{chartedcode: 1, type: "state", function, label}`; messages from anywhere else are ignored. There is no other way to drive a page from outside.
 
 | Option | Pages | Effect |
 | --- | --- | --- |

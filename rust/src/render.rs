@@ -2,10 +2,11 @@
 //!
 //! Each page holds its data, the layout engine and the viewer code, so it works offline and needs no server.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::bundle::{summary, Summary};
 use crate::model::{Analysis, CallEdge, CallStats, ClassEdge, ClassNode, FlowGraph, FunctionNode};
 
 /// elkjs 0.11.0, unmodified (EPL-2.0; see NOTICE). Its checksum is recorded beside it and tested.
@@ -13,6 +14,7 @@ const ELK: &str = include_str!("../assets/elk.bundled.js");
 const CLASSES: &str = include_str!("../assets/classes.html");
 const CALLS: &str = include_str!("../assets/calls.html");
 const FLOW: &str = include_str!("../assets/flow.html");
+const HUB: &str = include_str!("../assets/hub.html");
 
 /// Which diagram to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +167,95 @@ pub fn render_html(
             ("@@CONFIG@@", &script_safe(&config)),
             ("@@DATA@@", &script_safe(&data)),
             ("@@ELK@@", ELK),
+        ],
+    ))
+}
+
+#[derive(Serialize)]
+struct HubEntry {
+    id: String,
+    name: String,
+    module: String,
+    value: usize,
+}
+
+#[derive(Serialize)]
+struct HubData<'a> {
+    root: &'a str,
+    version: &'static str,
+    summary: Summary,
+    complex: Vec<HubEntry>,
+    busiest: Vec<HubEntry>,
+    untraced: Vec<HubEntry>,
+}
+
+/// Whether a name or any part of its module starts with a single underscore (dunder names do not count).
+fn is_private(name: &str, module: &str) -> bool {
+    name.split('.')
+        .chain(module.split('.'))
+        .any(|part| part.starts_with('_') && !(part.starts_with("__") && part.ends_with("__")))
+}
+
+const HUB_LIST_LENGTH: usize = 10;
+
+/// The ten functions with the largest `value`, largest first (ties by id), skipping private ones unless asked.
+fn top(
+    analysis: &Analysis,
+    options: &RenderOptions,
+    value: impl Fn(&FunctionNode) -> usize,
+) -> Vec<HubEntry> {
+    let mut rows: Vec<HubEntry> = analysis
+        .functions
+        .iter()
+        .filter(|f| !f.synthetic && (options.show_private || !is_private(&f.name, &f.module)))
+        .map(|f| HubEntry {
+            id: f.id.clone(),
+            name: f.name.clone(),
+            module: f.module.clone(),
+            value: value(f),
+        })
+        .filter(|e| e.value > 0)
+        .collect();
+    rows.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.id.cmp(&b.id)));
+    rows.truncate(HUB_LIST_LENGTH);
+    rows
+}
+
+/// The front-door page: a summary, and tabs that show the other pages (which sit beside it in the same directory).
+///
+/// # Errors
+///
+/// If the summary cannot be written as JSON.
+pub(crate) fn render_hub(
+    analysis: &Analysis,
+    options: &RenderOptions,
+) -> Result<String, serde_json::Error> {
+    let complexity: BTreeMap<&str, usize> = analysis
+        .cfgs
+        .iter()
+        .map(|g| (g.function.as_str(), g.complexity))
+        .collect();
+    let mut calls_made: BTreeMap<&str, usize> = BTreeMap::new();
+    for edge in analysis.calls.iter().filter(|e| e.kind != "dispatches") {
+        *calls_made.entry(edge.from.as_str()).or_default() += edge.count;
+    }
+    let data = serde_json::to_string(&HubData {
+        root: &analysis.root,
+        version: env!("CARGO_PKG_VERSION"),
+        summary: summary(analysis),
+        complex: top(analysis, options, |f| {
+            complexity.get(f.id.as_str()).copied().unwrap_or(0)
+        }),
+        busiest: top(analysis, options, |f| {
+            calls_made.get(f.id.as_str()).copied().unwrap_or(0)
+        }),
+        untraced: top(analysis, options, |f| f.unresolved),
+    })?;
+    Ok(fill(
+        HUB,
+        &[
+            ("@@TITLE@@", &escape_html(&analysis.root)),
+            ("@@DATA@@", &script_safe(&data)),
         ],
     ))
 }

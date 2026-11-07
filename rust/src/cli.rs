@@ -86,6 +86,9 @@ struct AllArgs {
     /// Only draw functions of at least this complexity in the flow page; the JSON keeps them all
     #[arg(long, default_value_t = 0)]
     min_complexity: usize,
+    /// Open `index.html` in the default browser (`$BROWSER` if set) when done
+    #[arg(long)]
+    open: bool,
 }
 
 /// The settings a view needs beyond the common ones.
@@ -98,7 +101,7 @@ struct Request {
 
 /// Run the command line with `argv` (the program name first), writing to `out` and `err`; returns the exit status.
 pub fn execute(argv: Vec<String>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let cli = match Cli::try_parse_from(argv) {
+    let cli = match Cli::try_parse_from(with_default_command(argv)) {
         Ok(cli) => cli,
         Err(e) => {
             let target: &mut dyn Write = if e.use_stderr() { err } else { out };
@@ -108,7 +111,7 @@ pub fn execute(argv: Vec<String>, out: &mut dyn Write, err: &mut dyn Write) -> u
     };
     let request = match cli.command {
         Command::All(args) => {
-            return match run_all(&args, out) {
+            return match run_all(&args, out, err) {
                 Ok(()) => 0,
                 Err(message) => {
                     let _ = writeln!(err, "chartedcode: {message}");
@@ -144,7 +147,45 @@ pub fn execute(argv: Vec<String>, out: &mut dyn Write, err: &mut dyn Write) -> u
     }
 }
 
-fn run_all(args: &AllArgs, out: &mut dyn Write) -> Result<(), String> {
+const SUBCOMMANDS: [&str; 5] = ["classes", "calls", "flow", "all", "help"];
+
+/// `chartedcode PATH ...` means `chartedcode all PATH ...` when PATH exists; a path named like a subcommand needs
+/// `./`, and anything else (a mistyped subcommand) is left for the parser to reject.
+fn with_default_command(mut argv: Vec<String>) -> Vec<String> {
+    let bare = argv.get(1).is_some_and(|a| {
+        !a.starts_with('-')
+            && !SUBCOMMANDS.contains(&a.as_str())
+            && std::path::Path::new(a).exists()
+    });
+    if bare {
+        argv.insert(1, "all".to_owned());
+    }
+    argv
+}
+
+/// Start the system's way of opening `target`; `$BROWSER` wins when set.
+fn open_in_browser(target: &std::path::Path) -> Result<(), String> {
+    let mut command = match std::env::var_os("BROWSER").filter(|b| !b.is_empty()) {
+        Some(browser) => std::process::Command::new(browser),
+        None if cfg!(target_os = "macos") => std::process::Command::new("open"),
+        None if cfg!(windows) => {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "start", ""]);
+            c
+        }
+        None => std::process::Command::new("xdg-open"),
+    };
+    command
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open {}: {e}", target.display()))
+}
+
+fn run_all(args: &AllArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
     let analysis = analyze(
         &args.path,
         &Options {
@@ -168,11 +209,18 @@ fn run_all(args: &AllArgs, out: &mut dyn Write) -> Result<(), String> {
     )?;
     writeln!(
         out,
-        "wrote {} files and manifest.json to {}",
+        "wrote {} files and manifest.json to {}\nstart at {}",
         manifest.files.len(),
-        dir.display()
+        dir.display(),
+        dir.join("index.html").display()
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if args.open {
+        if let Err(message) = open_in_browser(&dir.join("index.html")) {
+            let _ = writeln!(err, "chartedcode: {message}");
+        }
+    }
+    Ok(())
 }
 
 fn run_view(request: &Request, out: &mut dyn Write) -> Result<(), String> {

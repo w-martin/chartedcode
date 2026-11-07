@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@TITLE@@ — chartedcode</title>
+<style>
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--box:#eef2ff;--box-s:#4f46e5;--panel:#f3f4f6;--line:#d1d5db}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155}}
+:root[data-theme="dark"]{--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+header{flex:none;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:15px;margin:0}
+nav{display:flex;gap:4px}
+button{font:inherit;padding:4px 12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+nav button[aria-selected="true"]{background:var(--box);border-color:var(--box-s);font-weight:600}
+.grow{flex:1}
+#current{color:var(--muted);max-width:34ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#status{flex:none;min-height:30px;line-height:30px;padding:0 16px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
+main{flex:1;min-height:0;position:relative}
+#summary{position:absolute;inset:0;overflow:auto;padding:16px 20px;box-sizing:border-box}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+.hidden{visibility:hidden;pointer-events:none}
+#summary h2{font-size:14px;margin:18px 0 6px}
+#summary h2:first-child{margin-top:0}
+dl.counts{display:grid;grid-template-columns:max-content max-content;gap:2px 20px;margin:0}
+dl.counts dt{color:var(--muted)}dl.counts dd{margin:0;font-variant-numeric:tabular-nums}
+.lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px 28px}
+ol.top{list-style:none;padding:0;margin:0}
+ol.top li{display:flex;gap:8px;align-items:baseline;margin:1px 0}
+ol.top button{flex:1;min-width:0;text-align:left;border-color:transparent;background:none;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ol.top button:hover,ol.top button:focus-visible{background:var(--panel);border-color:var(--line)}
+ol.top small{color:var(--muted)}
+ol.top .n{min-width:3ch;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.note{color:var(--muted);max-width:80ch}
+a{color:var(--box-s)}
+</style>
+<script>/* Host options in the URL fragment: theme=light|dark overrides the system setting; view=summary|classes|calls|flow opens that tab. */
+(()=>{const apply=()=>{const t=new URLSearchParams(location.hash.slice(1)).get('theme'),r=document.documentElement;
+if(t==='light'||t==='dark')r.dataset.theme=t;else delete r.dataset.theme};apply();addEventListener('hashchange',apply)})();</script>
+</head><body>
+<header><h1>@@TITLE@@</h1>
+<nav role="tablist" aria-label="Diagrams">
+<button role="tab" data-view="summary" aria-selected="true">Summary</button>
+<button role="tab" data-view="classes" aria-selected="false">Classes</button>
+<button role="tab" data-view="calls" aria-selected="false">Calls</button>
+<button role="tab" data-view="flow" aria-selected="false">Flow</button></nav>
+<span class="grow"></span>
+<span id="current" title="The function shown in the Calls or Flow view"></span>
+<button id="go-flow" disabled title="Show the control flow of the function that is shown">Control flow of it</button>
+<button id="go-calls" disabled title="Show the calls of the function that is shown">Calls of it</button></header>
+<div id="status" role="status" aria-live="polite"></div>
+<main><section id="summary" aria-label="Summary"></section></main>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent);
+const $=id=>document.getElementById(id);
+const VIEWS=['summary','classes','calls','flow'];
+const TITLES={summary:'Summary',classes:'Classes',calls:'Calls',flow:'Control flow'};
+const params=new URLSearchParams(location.hash.slice(1));
+let active='summary',current=null;
+const frames={},loaded={},queued={};
+const theme=()=>{const t=new URLSearchParams(location.hash.slice(1)).get('theme');return t==='light'||t==='dark'?t:''};
+// ---- summary
+const el=(tag,props={},kids=[])=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+function list(title,rows,view,unit){
+ const box=el('div',{},[el('h2',{textContent:title})]);
+ if(!rows.length){box.append(el('p',{className:'note',textContent:'None.'}));return box}
+ const ol=el('ol',{className:'top'});
+ rows.forEach(r=>{const b=el('button',{type:'button',title:`Open ${r.name} in the ${TITLES[view]} view`},[el('span',{textContent:r.name}),document.createTextNode(' '),el('small',{textContent:r.module})]);
+  b.onclick=()=>show(view,r.id,r.name);
+  ol.append(el('li',{},[el('span',{className:'n',textContent:r.value,title:unit}),b]))});
+ box.append(ol);return box}
+function buildSummary(){
+ const s=D.summary,box=$('summary');
+ const rows=[['Files analysed',s.files_analysed],['Files that are not valid Python',s.parse_failures],['Classes',s.classes],['Class relationships',s.class_relationships],
+  ['Functions',s.functions],['Call edges',s.call_edges],['Calls not traced',s.untraced_calls],['Functions with a flow graph',s.functions_with_flow],['Highest complexity',s.max_complexity]];
+ const dl=el('dl',{className:'counts'});rows.forEach(([k,v])=>dl.append(el('dt',{textContent:k}),el('dd',{textContent:v})));
+ box.append(el('h2',{textContent:`${D.root} — chartedcode ${D.version}`}),dl,
+  el('div',{className:'lists'},[list('Most complex functions',D.complex,'flow','complexity'),list('Functions making the most calls',D.busiest,'calls','calls made'),list('Most calls not traced',D.untraced,'calls','calls that could not be traced')]),
+  el('h2',{textContent:'Reading the diagrams'}),
+  el('p',{className:'note',textContent:'A call is "not traced" when the tool could not follow it to a function in this project, for example a method on a variable whose type is not declared, or on a library object. Those calls are counted and listed but never drawn as edges. Click a function above to open it; inside the Calls and Flow views, the buttons at the top right take you to the other view of the same function.'}),
+  el('h2',{textContent:'Files'}),
+  el('p',{className:'note'},[...['classes.html','calls.html','flow.html','analysis.json','manifest.json'].flatMap((f,i)=>[...(i?[document.createTextNode(' · ')]:[]),el('a',{href:f,textContent:f})])]))}
+// ---- views
+function setStatus(){
+ let t;
+ if(active==='summary')t='Summary. Choose a function to open it, or use the tabs.';
+ else if(current)t=`${TITLES[active]} view. The function shown is “${current.name}”; the buttons at the top right switch to its other view.`;
+ else t=`${TITLES[active]} view. ${active==='classes'?'Use the controls inside the diagram.':'Focus a function in the diagram to link to its other view.'}`;
+ $('status').textContent=t;
+ $('current').textContent=current?current.name:'';
+ $('go-flow').disabled=!current;$('go-calls').disabled=!current}
+function fragmentFor(view,id){
+ const q=new URLSearchParams();q.set('embed','1');if(theme())q.set('theme',theme());
+ if(id){if(view==='flow')q.set('function',id);else if(view==='calls'){q.set('focus',id);q.set('gran','function')}}
+ else if(view===params.get('view'))for(const [k,v] of params)if(!['view','theme','embed'].includes(k))q.set(k,v);
+ return q.toString()}
+function ensureFrame(view,id){
+ if(frames[view]){if(id)send(view,id);return}
+ const f=el('iframe',{title:TITLES[view],src:`${view}.html#${fragmentFor(view,id)}`});
+ // Chrome will not load a file: page into an opaque-origin frame, so the frames keep their own origin; the sandbox still blocks popups, forms and navigating the host.
+ f.setAttribute('sandbox','allow-scripts allow-same-origin');f.classList.add('hidden');
+ f.addEventListener('load',()=>{loaded[view]=true;(queued[view]||[]).forEach(m=>f.contentWindow.postMessage(m,'*'));queued[view]=[]});
+ frames[view]=f;document.querySelector('main').append(f)}
+function send(view,id){
+ const m={chartedcode:1,type:'show',function:id},f=frames[view];
+ if(loaded[view])f.contentWindow.postMessage(m,'*');else(queued[view]=queued[view]||[]).push(m)}
+function show(view,id,name){
+ if(id&&name&&view!=='summary')current={id,name};
+ if(view!=='summary')ensureFrame(view,id);
+ active=view;
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===view)));
+ $('summary').classList.toggle('hidden',view!=='summary');
+ for(const v of Object.keys(frames))frames[v].classList.toggle('hidden',v!==view);
+ const q=new URLSearchParams(location.hash.slice(1));q.set('view',view);history.replaceState(null,'','#'+q.toString());
+ setStatus()}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.view));
+$('go-flow').onclick=()=>current&&show('flow',current.id,current.name);
+$('go-calls').onclick=()=>current&&show('calls',current.id,current.name);
+addEventListener('message',e=>{
+ const m=e.data;if(!m||m.chartedcode!==1||m.type!=='state')return;
+ const view=VIEWS.find(v=>frames[v]&&frames[v].contentWindow===e.source);if(!view)return;
+ if(m.function)current={id:m.function,name:m.label||m.function};
+ setStatus()});
+buildSummary();
+const first=params.get('view');
+show(VIEWS.includes(first)?first:'summary');
+window.__hub={get state(){return{active,current,frames:Object.keys(frames),loaded:{...loaded}}}};
+</script></body></html>

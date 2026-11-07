@@ -177,5 +177,9 @@ if(h.get('dir')==='right'){dir='RIGHT';$('dir').textContent='Direction: right'}
 if(h.get('function'))fid=h.get('function');
 window.addEventListener('resize',fit);
 window.__flow={D,FLOW,get state(){return{fid,armed,history}}};
-render();
+// A host page (the index) may ask for a function and is told which one is shown; no other message does anything.
+const report=()=>{if(parent!==window)parent.postMessage({chartedcode:1,type:'state',function:fid,label:fname(fid)},'*')};
+addEventListener('message',e=>{const m=e.data;if(e.source===parent&&m&&m.chartedcode===1&&m.type==='show'&&typeof m.function==='string'&&FLOW.some(g=>g.function===m.function)){history=[];armed=null;open(m.function,false)}});
+render().then(report);
+const baseOpen=open;open=(id,remember)=>{baseOpen(id,remember);Promise.resolve().then(report)};
 </script></body></html>

@@ -113,7 +113,14 @@ def test_all_writes_a_set_that_verifies_and_is_the_same_from_the_extension(
         assert done.returncode == 0, done.stderr
         written.append({entry.name: entry.read_bytes() for entry in out.iterdir()})
     assert written[0] == written[1]
-    assert sorted(written[0]) == ["analysis.json", "calls.html", "classes.html", "flow.html", "manifest.json"]
+    assert sorted(written[0]) == [
+        "analysis.json",
+        "calls.html",
+        "classes.html",
+        "flow.html",
+        "index.html",
+        "manifest.json",
+    ]
     manifest = json.loads(written[0]["manifest.json"])
     assert manifest["tool"] == "chartedcode"
     assert manifest["version"] == version("chartedcode")

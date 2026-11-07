@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::model::Analysis;
-use crate::render::{render_html, RenderOptions, View};
+use crate::render::{render_html, render_hub, RenderOptions, View};
 
 /// The version of the manifest layout; it changes when a field is renamed, removed or reinterpreted.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -41,7 +41,7 @@ pub struct Summary {
     pub max_complexity: usize,
 }
 
-/// One file of the set: its name, what it holds (`classes`, `calls`, `flow` or `analysis`), size and SHA-256.
+/// One file of the set: its name, what it holds (`index`, `classes`, `calls`, `flow` or `analysis`), size and SHA-256.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ManifestFile {
     pub name: String,
@@ -57,7 +57,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn summary(analysis: &Analysis) -> Summary {
+pub(crate) fn summary(analysis: &Analysis) -> Summary {
     Summary {
         files_analysed: analysis.files,
         parse_failures: analysis.parse_failures.len(),
@@ -76,8 +76,9 @@ fn summary(analysis: &Analysis) -> Summary {
     }
 }
 
-/// Write `classes.html`, `calls.html`, `flow.html`, `analysis.json` and `manifest.json` into `dir`, creating it
-/// if needed. Other files already in `dir` are left alone; these five are replaced.
+/// Write `index.html` (the front door), `classes.html`, `calls.html`, `flow.html`, `analysis.json` and
+/// `manifest.json` into `dir`, creating it if needed. Other files already in `dir` are left alone; these six
+/// are replaced.
 ///
 /// `analysis` should have been made with control flow, or the flow page and `analysis.json` will have none.
 ///
@@ -91,7 +92,11 @@ pub fn write_bundle(
 ) -> Result<Manifest, String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let json = serde_json::to_string(analysis).map_err(|e| e.to_string())?;
-    let mut pages = vec![];
+    let mut pages = vec![(
+        "index.html",
+        "index",
+        render_hub(analysis, options).map_err(|e| e.to_string())?,
+    )];
     for (name, kind, view) in [
         ("classes.html", "classes", View::Classes),
         ("calls.html", "calls", View::Calls),
