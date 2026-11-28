@@ -1,1 +1,1 @@
-"""chartedcode: diagrams for Python projects, drawn as self-contained HTML."""
+"""chartedcode: how a Python project fits together, drawn as self-contained HTML."""

@@ -1,72 +1,130 @@
 # chartedcode
 
-Diagrams for Python projects: **class**, **call** and **control-flow** diagrams, drawn as self-contained HTML by a small, deterministic Rust program.
+How a Python project fits together, drawn as self-contained HTML by a small, deterministic Rust program:
 
-Point it at a file or a directory. It reads the source (it never runs it), works out how the code fits together, and writes the diagrams as HTML. Each file holds its data, the layout engine and the viewer, so it opens in any browser, works offline, and needs no Graphviz or other renderer installed.
+- **`deps`**: which package imports which, and in which direction. Packages are ranked into layers, cycles are found, and the imports that point back up are marked. Rules you declare in `pyproject.toml` are checked.
+- **`api`**: the HTTP and RPC routes the project serves and the requests it makes, with the packages and settings each route reaches.
+- **`flow`**: from each entry point (scripts, `__main__`, CLI commands, routes), the packages its calls reach, in order, and where its configuration comes from.
+
+Point it at a file or a directory. It reads the source (it never runs it) and writes HTML pages that hold their data, the layout engine and the viewer, so they open in any browser, work offline, and need nothing else installed.
 
 ```console
-$ chartedcode src/ --open         # everything, in one directory, opened at its front page
-$ chartedcode classes src/        # class diagram
-$ chartedcode calls src/          # call graph
-$ chartedcode flow src/           # control-flow graph of each function
+$ chartedcode src/ --open         # every page, in one directory, opened at its front page
+$ chartedcode deps src/           # the dependency graph
+$ chartedcode api src/            # routes served and requests made
+$ chartedcode flow src/           # entry points, what they reach, and their configuration
 wrote src-flow.chartedcode.html
+$ chartedcode check src/          # check imports against the rules in pyproject.toml; exits 1 on a violation
 $ chartedcode all src/ -o out/    # the same as the first line, with a chosen directory
 ```
 
-`chartedcode PATH` is short for `chartedcode all PATH`. (A path named `classes`, `calls`, `flow`, `all` or `help` needs a `./` in front.)
+`chartedcode PATH` is short for `chartedcode all PATH`. (A path named `deps`, `api`, `flow`, `check`, `all` or `help` needs a `./` in front.)
 
 ## Install
 
 ```console
-$ pip install chartedcode        # or: uvx chartedcode calls src/
+$ pip install chartedcode        # or: uvx chartedcode deps src/
 ```
 
 The wheel carries the compiled program; there is nothing else to install. Python 3.11 or later.
 
-## The diagrams
+## Dependencies: `deps`
 
-Every relationship says how it was found, and anything the tool could not follow is counted and listed, not guessed at or silently dropped.
+A module is named by its dotted name. A module outside any package, in a subdirectory, takes that directory as its package (`tests.test_x`). A name found under two source roots is prefixed with the second root (`copy2/app.core`). Every `import` and `from ... import` is followed, wherever it is, and tagged by when it runs:
 
-### `classes`
+- **runtime**: at import time.
+- **type-checking**: inside `if TYPE_CHECKING:`. These never run, so they never make a cycle. They are drawn dashed.
+- **deferred**: inside a function body. These run only when the function does, and are drawn dotted.
 
-Inheritance, Protocol conformance and field types.
+`from a import b` goes to the module `a.b` when there is one, and to `a` otherwise. `__future__` imports are dropped.
 
-- **inherits**: a base class, resolved through imports (including relative imports, re-exports through `__init__.py`, star imports and `TYPE_CHECKING` imports).
-- **implements**: a class has every method name of a `Protocol`. This compares names only, not signatures, so it is shown as weak evidence.
-- **has-a**: a field whose annotation names a class of the project (class-body annotations, and `self.x` assigned from an annotated parameter in `__init__`).
+The page shows packages at any depth, from top-level packages down to single modules. At each depth:
 
-### `calls`
+- **Cycles**: groups of packages that import each other at runtime, directly or through others. Each cycle is outlined.
+- **Back edges**: inside each cycle, the imports to remove to break it, drawn red. They are chosen so they carry as few import statements as possible. On a tie, the choice prefers an import that breaks a declared rule, then one that agrees with the choice made one depth up.
+- **Layers**: with the back edges set aside, layer 0 imports no other package of the project, and every other package sits one layer above the highest layer it imports. Importers are drawn above what they import. A type-checking import of a higher layer is also drawn red.
+- **Implied imports** are hidden by default: `A → C` is left out when `A` already reaches `C` through other imports shown. Red arrows are never hidden.
 
-Which function calls which, and in what order.
+Click a package to see what it imports and what imports it, and its modules. Click an arrow to see the import statements behind it, with file, line and the names imported.
 
-- **calls** and **constructs** (`Foo()` goes to `Foo.__init__`, or to an implicit constructor when the class defines none).
-- **passes**: a function or method handed to another function as a callback (`runner.run("train", self._trainer.fit)`), which is assumed to be called.
-- **dispatches**: a call to a Protocol method may run any implementer's method of that name.
-- **Call order**: each call is numbered within its caller, in evaluation order (a call's arguments before the call). Numbers appear on the arrows, in a panel listing the focused function's calls, and in an **execution flow** view that chains the calls in order and enters each callee's own calls. Recursion is marked, not drawn, so the execution flow is always acyclic.
-- **Acyclic view**: functions that call each other in a cycle are collapsed into one node. When there are no cycles the page says it is identical to the call graph.
-- Views at function, class or module granularity; focus on one node with its callers and callees to a chosen depth.
+### Rules: `check`
 
-The colour of an edge says how sure the tool is: resolved by name, import, `self` or `super`; inferred from a declared type; method names only; external.
-
-### `flow`
-
-The control-flow graph of each function (and of a module's top-level code): basic blocks with their source lines, edges labelled with when they are taken (`true`, `false`, `next item`, `loop`, `break`, `exception`, `return`, ...), unreachable code marked, and a complexity number (decision points plus one). The calls in each block carry the same step numbers as the call graph, and a call that has a flow of its own can be opened with two clicks.
-
-Approximations, so the diagram can be read correctly: any statement in a `try` body may raise (one `exception` edge from the body to each handler), context managers do not branch, and boolean operators, conditional expressions and comprehensions do not split a block.
-
-## The front page
-
-```console
-$ chartedcode src/ --open
-wrote 5 files and manifest.json to src-chartedcode
-start at src-chartedcode/index.html
+```toml
+[tool.chartedcode]
+# Top layer first. A layer may import the layers below it, never one above.
+# Names in one entry are peers, which may not import each other.
+layers = ["shop.cli", ["shop.api", "shop.worker"], "shop.services", "shop.core"]
+# Imports that are never allowed. `to` may be a package outside the project.
+forbidden = [{ from = "shop.core", to = "requests" }]
+# Imports under TYPE_CHECKING do not count (the default).
+ignore_type_checking = true
 ```
 
-`index.html` is where to start. A fixed bar offers **Summary**, **Classes**, **Calls** and **Flow**; each diagram page loads the first time its tab is chosen and stays loaded after that. The summary shows the totals and three lists of ten functions (most complex, most calls made, most calls not traced); choosing one opens it. Two buttons at the top right, always present and enabled once a function is shown, switch between the call graph and the control flow of that function. `--open` uses `$BROWSER` if it is set, and otherwise the system's opener (`open`, `xdg-open`, `start`); if it cannot start, the files are still written and the command says so. The front page reads `theme=light|dark` and `view=summary|classes|calls|flow` from its URL fragment.
+A name covers that package and everything inside it; the most specific name decides a module's layer. Modules in no layer are not checked against the layers.
 
-The diagram pages keep working on their own: each can be opened directly, and each is still one file.
+```console
+$ chartedcode check .
+shop/core/db.py:3: shop.core.db imports requests: `shop.core` may not import `requests`
+shop/core/db.py:5: shop.core.db imports shop.services.orders: layer `shop.core` may not import `shop.services`, which is above it
+shop/worker.py:1: shop.worker imports shop.api: `shop.worker` and `shop.api` are peers in one layer
+3 violations in 18 import statements checked against 4 layers and 1 forbidden import from pyproject.toml
+```
 
-## Every diagram at once, for CI
+`check` exits with 0 when every import follows the rules, and with 1 when one does not or when a name in the rules matches no module or imported package (so a typo cannot switch a rule off). It exits with 2 when there are no rules. `--format json` prints the report instead.
+
+The `pyproject.toml` is the nearest one at or above the analysed path, without leaving its git checkout, or the one given with `--pyproject`. The `deps` page shows the rules and draws the imports that break them thick red.
+
+## API: `api`
+
+Routes served:
+
+- **FastAPI**: `@app.get(...)`, `@router.post(...)`, `api_route` and `websocket`, with `APIRouter(prefix=...)` joined to the `prefix` of every `include_router` that mounts it, through as many levels as there are.
+- **Flask**: `@app.route(..., methods=[...])` and the method shortcuts, on the application or a `Blueprint`. A `url_prefix` given to `register_blueprint` replaces the blueprint's own.
+- **Django**: `urlpatterns` built from `path`, `re_path` and `url`, following `include("app.urls")`. A class-based view (`View.as_view()`) gives one route per HTTP method it defines.
+- **gRPC**: each public method of a class deriving from a `*Servicer` of a `*_pb2_grpc` module, as `/Service/Method`.
+
+Routers, applications and blueprints are recognised by the class they are made from, through imports. A decorator on an object that could not be recognised still counts when its path starts with `/`. A route whose router is never seen being mounted is flagged, since its path may lack a prefix.
+
+Requests made: `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` and `stream` from `requests` and `httpx`. These count when called on the module, or on a client or session (`requests.Session`, `httpx.Client`, `httpx.AsyncClient`, `aiohttp.ClientSession`) held in a local, a `with` target, a module-level name or an attribute of `self`. The URL is shown as written, marked as a literal, an f-string or computed at run time.
+
+For each route the page lists the modules its handler reaches through traced calls, the requests made on the way and the configuration read on the way.
+
+## Flow: `flow`
+
+Entry points:
+
+- the scripts of `[project.scripts]` and `[project.gui-scripts]`;
+- `__main__` modules and modules with `if __name__ == "__main__":`;
+- click commands and groups, and typer commands;
+- every route.
+
+Choose one and the page draws the packages its calls reach, at a chosen depth. Each package is numbered by when the entry point first reaches it, following each function's calls in order. A "whole project" choice draws every traced call.
+
+Configuration sources:
+
+- environment variables: `os.getenv`, `os.environ.get`, `os.environ[...]`;
+- `.env` files: `dotenv.load_dotenv` and `dotenv_values`;
+- loaded files: `tomllib`, `json`, `yaml` and `configparser`, named by the path given to `open(...)` when it is a literal;
+- argparse parsers and their arguments, including subparsers and a parser built in another function (`build_parser().parse_args()`);
+- click options and arguments, and typer parameters;
+- pydantic `BaseSettings` classes, whose fields are named by their environment variable, with `env_prefix`.
+
+A value holding a setting is followed:
+
+- through assignments;
+- into the parameters of the functions it is passed to;
+- into attributes of `self` and the other methods that read them;
+- through module-level names;
+- through objects built from it;
+- through functions whose return annotation is a settings class, and parameters annotated with one.
+
+Reading a field of a parser's result or a settings object (`args.port`, `settings.database_url`) links to that field's source. Each function that gets a setting is listed with how it got it: it reads it (`direct`), it is passed it (`param`), or it reads it from `self` (`attribute`). Settings passed to a call that could not be followed are counted.
+
+## What it does not follow
+
+Static analysis of a dynamic language has limits. The tool does not infer return types other than from annotations, so a call on a variable whose type is not declared is **untraced**: counted, never drawn, and the trail of calls and settings stops there. It also does not follow dispatch through subclass overrides (only Protocols dispatch), decorators that wrap functions, `getattr` and other dynamic calls, `__all__`, or settings read through `**kwargs`. Imports inside a function are drawn in the dependency graph but are not used to resolve the names that function calls. The configuration pass ignores control flow: a value assigned anywhere in a function counts everywhere in it.
+
+## Every page at once, for CI
 
 ```console
 $ chartedcode all src/ -o out/
@@ -74,53 +132,50 @@ wrote 5 files and manifest.json to out/
 start at out/index.html
 ```
 
-`out/` holds `index.html`, `classes.html`, `calls.html`, `flow.html`, `analysis.json` and `manifest.json`. The names are fixed, so whatever collects them does not need to know the project. The manifest lists each file with its size and SHA-256, the tool and schema versions, and some totals (files analysed, classes, functions, call edges, untraced calls, the highest complexity); it has no timestamps, so the same input gives a byte-identical directory. `analysis.json` is the complete analysis, including control flow, whatever `--min-complexity` does to the flow page.
+`out/` holds `index.html`, `deps.html`, `api.html`, `flow.html`, `analysis.json` and `manifest.json`. The names are fixed, so whatever collects them does not need to know the project.
+
+- The manifest lists each file with its size and SHA-256, the tool and schema versions, and the totals: modules, top-level packages, import edges, module cycles, rule violations, routes, outbound calls, entry points and settings.
+- The manifest has no timestamps, so the same input gives a byte-identical directory.
+- `analysis.json` is the complete analysis (`schema_version` 2).
+
+`index.html` offers **Dependencies**, **API** and **Flow** tabs. Each page loads the first time its tab is chosen. The front page reads `theme=light|dark` and `view=deps|api|flow` from its URL fragment, and passes any other options on to the page it opens. `--open` uses `$BROWSER` if it is set, and otherwise the system's opener; if it cannot start, the files are still written and the command says so.
 
 ## Embedding the pages
 
-Each page is one file with no external requests, no cookies and no browser storage, and when served over HTTP it renders inside `<iframe sandbox="allow-scripts">`. (The front page needs `allow-same-origin` as well for the pages beside it, because Chrome will not load a `file:` page into an opaque-origin frame.) A host chooses how a page opens through the URL fragment (`page.html#embed=1&theme=dark`). A page reads `embed` and `theme` again if the fragment changes after load; the other options are read once, when the page opens. Apart from that, the front page can ask `calls.html` and `flow.html` to show a function with `postMessage({chartedcode: 1, type: "show", function: id})` from their parent frame, and they answer with `{chartedcode: 1, type: "state", function, label}`; messages from anywhere else are ignored. There is no other way to drive a page from outside.
+Each page is one file with no external requests, no cookies and no browser storage. When served over HTTP it renders inside `<iframe sandbox="allow-scripts">`. (The front page needs `allow-same-origin` as well for the pages beside it, because Chrome will not load a `file:` page into an opaque-origin frame.)
+
+A host chooses how a page opens through the URL fragment (`page.html#embed=1&theme=dark`). `embed` and `theme` are read again if the fragment changes after load; the other options are read once.
 
 | Option | Pages | Effect |
 | --- | --- | --- |
-| `embed=1` | all | hide the header and legend, so the diagram fills the frame (the status line and, in the call graph, the order-of-calls panel stay) |
+| `embed=1` | all | hide the header and legend (the API page keeps its filters) |
 | `theme=light` or `theme=dark` | all | use these colours whatever the system setting is |
-| `kinds=inherits,implements,composes` | classes | which relationships are shown at first |
-| `view=graph\|exec\|acyclic`, `gran=function\|class\|module` | calls | the view and its granularity |
-| `focus=<function id>`, `depth=N` | calls | the function to focus on and how far to follow its calls |
-| `ext=1`, `untraced=1`, `private=1`, `mincalls=N`, `dir=down` | calls | external calls, untraced-call counts, private names, the focus-list filter, the layout direction |
-| `function=<function id>` | flow | the function to show |
-| `minc=N`, `private=1`, `dir=right` | flow | the complexity filter for the function list, private names, the layout direction |
-
-Function ids are the `id` fields of `functions` in `analysis.json`, such as `pkg/app::Service.run`.
-
-## What it does not follow
-
-Static analysis of a dynamic language has limits. The tool does not infer return types, so a call on a variable whose type is not declared (`model.evaluate()` where `model` is whatever a function returned) is **untraced**: counted per function, listed in the page, never drawn as an edge. It also does not follow dispatch through subclass overrides (only Protocols dispatch), property access that runs code, decorators, `getattr` and other dynamic calls, function-local imports or `__all__`. Branches and loops are flattened in the call numbering: a number means "the order written", not a guaranteed run order.
+| `depth=N` | deps, flow, api | how many dotted segments make a package |
+| `tc=0`, `deferred=0`, `ext=0`, `stdlib=1`, `reduce=0` | deps | hide type-checking imports, hide imports in functions, hide third-party packages, show the standard library, show implied imports |
+| `entry=<id>` | flow | the entry point to show, an `id` from `entry_points` in `analysis.json` such as `script:shop` |
+| `q=<text>` | api | the initial filter |
 
 ## Options
 
 | Option | Effect |
 | --- | --- |
 | `-o, --output FILE` | where to write the result; by default `<name>-<view>.chartedcode.html` in the current directory, or standard output for JSON |
-| `--format html\|json` | the page, or the analysis as JSON (`schema_version` 1; always includes private names) |
-| `--include-private` | start with private names (a single leading underscore) shown; the page hides them by default |
+| `--format html\|json` | the page, or the whole analysis as JSON (`check` takes `text\|json`) |
+| `--pyproject FILE` | the `pyproject.toml` to read rules and scripts from |
+| `--stdlib` | start the dependency graph with standard-library packages shown |
 | `--no-gitignore` | also analyse files matched by `.gitignore` (by default they and hidden directories are skipped; the global ignore file is never read, so a checkout gives the same result everywhere) |
-| `--no-source` | `flow` only: leave source text out of the diagram, so blocks show only line numbers |
-| `--min-complexity N` | `flow` only: only draw functions of at least this complexity |
 
 The same input always gives byte-identical output.
-
-**A `flow` page contains the source text of your functions.** Use `--no-source` before sharing one if that matters.
 
 ## From Python
 
 ```console
-$ python -m chartedcode calls src/
-$ chartedcode-py calls src/            # always inside this process
-$ CHARTEDCODE_INPROC=1 python -m chartedcode calls src/
+$ python -m chartedcode deps src/
+$ chartedcode-py deps src/            # always inside this process
+$ CHARTEDCODE_INPROC=1 python -m chartedcode deps src/
 ```
 
-`python -m chartedcode` starts the executable that came with the package. For environments where the interpreter may run code but no other program may be started, `chartedcode-py` (or `CHARTEDCODE_INPROC=1`) runs the same program inside the interpreter, through an extension module; the output is identical. `chartedcode._binary.run_binary(["calls", "src/", "--format", "json"], capture=True)` runs it from code.
+`python -m chartedcode` starts the executable that came with the package. `chartedcode-py` (or `CHARTEDCODE_INPROC=1`) runs the same program inside the interpreter, through an extension module, for environments where the interpreter may run code but no other program may be started. The output is identical. `chartedcode._binary.run_binary(["check", "src/", "--format", "json"], capture=True)` runs it from code.
 
 ## Development
 
@@ -136,4 +191,4 @@ $ uv run inv all            # format, lint, test (Rust and Python), verify licen
 
 ## Licence
 
-MIT (see `LICENSE`). Every page embeds [elkjs](https://github.com/kieler/elkjs) 0.11.0, unmodified, which is licensed under the Eclipse Public License 2.0; see `NOTICE` and `rust/assets/elkjs-LICENSE.md`.
+MIT (see `LICENSE`). The dependency and flow pages embed [elkjs](https://github.com/kieler/elkjs) 0.11.0, unmodified, which is licensed under the Eclipse Public License 2.0; see `NOTICE` and `rust/assets/elkjs-LICENSE.md`.

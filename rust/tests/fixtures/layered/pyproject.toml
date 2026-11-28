@@ -1,0 +1,8 @@
+[project]
+name = "shop"
+version = "0"
+scripts = { shop = "shop.cli:main" }
+
+[tool.chartedcode]
+layers = ["shop.cli", ["shop.api", "shop.worker"], "shop.services", "shop.core"]
+forbidden = [{ from = "shop.core", to = "requests" }]

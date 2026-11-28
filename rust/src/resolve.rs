@@ -9,12 +9,10 @@ use crate::modules::join;
 
 pub(crate) struct Found {
     pub(crate) class: usize,
-    pub(crate) reexport: bool,
-    pub(crate) other_root: bool,
 }
 
 pub(crate) enum Res {
-    Class(usize, &'static str),
+    Class(usize),
     External,
     Unresolved,
 }
@@ -140,11 +138,7 @@ impl Resolver<'_> {
     ) -> Option<Found> {
         let f = self.lookup_symbol(scope, module, name, depth)?;
         match f.sym {
-            Sym::Class(c) => Some(Found {
-                class: c,
-                reexport: f.reexport,
-                other_root: f.other_root,
-            }),
+            Sym::Class(c) => Some(Found { class: c }),
             Sym::Func(_) => None,
         }
     }
@@ -216,19 +210,58 @@ impl Resolver<'_> {
         }
     }
 
-    pub(crate) fn evidence(f: &Found) -> &'static str {
-        if f.other_root {
-            "other-root"
-        } else if f.reexport {
-            "re-export"
-        } else {
-            "import"
+    /// The dotted name outside the project that `parts` names from `module`, through its imports
+    /// (`environ.get` after `from os import environ` is `os.environ.get`); `None` for project or unbound names.
+    pub(crate) fn external_name(&self, module: usize, parts: &[&str]) -> Option<String> {
+        let m = &self.mods[module];
+        let head = match m.bindings.get(*parts.first()?)? {
+            Binding::Mod(md) => md.clone(),
+            Binding::Sym(sm, sn) => join(sm, sn),
+        };
+        let top = head.split('.').next().unwrap_or_default();
+        if self.find_module(&m.scope, top).is_some() {
+            return None;
         }
+        Some(join(&head, &parts[1..].join(".")))
+    }
+
+    /// The module and top-level name that the variable `chain` refers to from `module`, through imports and
+    /// re-exports (`app`, `routes.router`).
+    pub(crate) fn global_of(&self, module: usize, chain: &[&str]) -> Option<(usize, String)> {
+        let m = &self.mods[module];
+        let (mut at, mut name) = match (chain, m.bindings.get(*chain.first()?)) {
+            ([one], None) => (module, (*one).to_string()),
+            ([_], Some(Binding::Sym(sm, sn))) => (self.find_module(&m.scope, sm)?.0, sn.clone()),
+            ([_], Some(Binding::Mod(_))) => return None,
+            ([_, middle @ .., last], Some(b)) => {
+                let head = match b {
+                    Binding::Mod(md) => md.clone(),
+                    Binding::Sym(sm, sn) => join(sm, sn),
+                };
+                let base = join(&head, &middle.join("."));
+                (self.find_module(&m.scope, &base)?.0, (*last).to_string())
+            }
+            _ => return None,
+        };
+        for _ in 0..8 {
+            let here = &self.mods[at];
+            match here.bindings.get(&name) {
+                Some(Binding::Sym(sm, sn)) => {
+                    let Some((next, _)) = self.find_module(&here.scope, sm) else {
+                        break;
+                    };
+                    at = next;
+                    name = sn.clone();
+                }
+                _ => break,
+            }
+        }
+        Some((at, name))
     }
 
     pub(crate) fn through_module(&self, scope: &Path, module_path: &str, class: &str) -> Res {
         match self.lookup_class(scope, module_path, class, 0) {
-            Some(f) => Res::Class(f.class, Self::evidence(&f)),
+            Some(f) => Res::Class(f.class),
             None if self.find_module(scope, module_path).is_none() => Res::External,
             None => Res::Unresolved,
         }
@@ -245,7 +278,7 @@ impl Resolver<'_> {
         if parts.len() == 1 {
             if let Some(&c) = self.class_by_name.get(&(from_module, parts[0].to_string())) {
                 if Some(c) != exclude {
-                    return Res::Class(c, "same-module");
+                    return Res::Class(c);
                 }
             }
         }
@@ -257,7 +290,7 @@ impl Resolver<'_> {
             Some(Binding::Mod(_)) => Res::Unresolved,
             Some(Binding::Sym(sm, sn)) if parts.len() == 1 => {
                 match self.lookup_class(&m.scope, sm, sn, 0) {
-                    Some(f) => Res::Class(f.class, Self::evidence(&f)),
+                    Some(f) => Res::Class(f.class),
                     None if self.find_module(&m.scope, sm).is_none() => Res::External,
                     None => Res::Unresolved,
                 }
@@ -269,7 +302,7 @@ impl Resolver<'_> {
             None if parts.len() == 1 => {
                 for s in &m.stars {
                     if let Some(f) = self.lookup_class(&m.scope, s, parts[0], 0) {
-                        return Res::Class(f.class, Self::evidence(&f));
+                        return Res::Class(f.class);
                     }
                 }
                 Res::External

@@ -48,7 +48,7 @@ fn calls_are_resolved_with_evidence_and_order() {
             )
         })
         .collect();
-    let rows: [Row; 39] = [
+    let rows: [Row; 41] = [
         (
             "calls",
             "pkg/_internal::internal_fn",
@@ -151,7 +151,24 @@ fn calls_are_resolved_with_evidence_and_order() {
             "pkg/util::helper",
             "import",
             1,
+            &[4],
+        ),
+        // A method called on the object a constructor call returns.
+        (
+            "calls",
+            "pkg/priv::Public.visible",
+            "pkg/priv::_PrivateClass.run",
+            "constructed",
+            1,
             &[3],
+        ),
+        (
+            "calls",
+            "pkg/app::main",
+            "pkg/app::Service.run",
+            "constructed",
+            1,
+            &[5],
         ),
         (
             "calls",

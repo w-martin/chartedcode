@@ -4,9 +4,9 @@ build-backend = "maturin"
 
 [project]
 name = "chartedcode"
-version = "0.2.0"
-description = "Diagrams for Python projects: class, call and control-flow diagrams, drawn as self-contained HTML by a small deterministic Rust binary."
-keywords = ["uml", "diagram", "call-graph", "control-flow", "class-diagram", "static-analysis", "documentation"]
+version = "0.3.0"
+description = "How a Python project fits together: package dependencies and their direction, its HTTP and RPC surface, and the flow from its entry points with where configuration comes from, as self-contained HTML."
+keywords = ["dependency-graph", "architecture", "layers", "import-linter", "api", "configuration", "static-analysis", "documentation"]
 readme = "README.md"
 authors = [
     { name = "William Martin" }

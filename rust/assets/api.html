@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@TITLE@@ — API</title>
+<style>
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--box:#eef2ff;--box-s:#4f46e5;--panel:#f3f4f6;--line:#e5e7eb;--warn:#b45309;--get:#047857;--post:#1d4ed8;--del:#b91c1c;--other:#6d28d9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155;--warn:#fbbf24;--get:#34d399;--post:#93c5fd;--del:#fca5a5;--other:#c4b5fd}}
+:root[data-theme="dark"]{--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155;--warn:#fbbf24;--get:#34d399;--post:#93c5fd;--del:#fca5a5;--other:#c4b5fd}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding:8px 16px 0;background:var(--panel)}
+#bar{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding:8px 16px;background:var(--panel);position:sticky;top:0}
+header h1{font-size:15px;margin:0}.m{color:var(--muted)}
+input,select{font:inherit;padding:3px 8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px}
+label{display:inline-flex;gap:5px;align-items:center}
+main{padding:8px 16px 24px}
+h2{font-size:14px;margin:18px 0 6px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--muted);font-weight:600}
+tbody tr.route{cursor:pointer}tbody tr.route:hover,tbody tr.open{background:var(--panel)}
+code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.verb{font:600 11px ui-monospace,Menlo,monospace;padding:1px 6px;border-radius:4px;border:1px solid currentColor}
+.GET{color:var(--get)}.POST,.PUT,.PATCH{color:var(--post)}.DELETE{color:var(--del)}.v-other{color:var(--other)}
+.chip{display:inline-block;margin:1px 4px 1px 0;padding:0 6px;border-radius:9px;background:var(--box);font-size:12px}
+.warn{color:var(--warn)}
+td.detail{background:var(--panel);font-size:13px}
+td.detail ul{margin:4px 0 8px;padding-left:18px}
+.empty{color:var(--muted);max-width:80ch}
+html.embed header{display:none}
+</style><script>/* Host options in the URL fragment: embed=1 hides the title, keeping the filters; theme=light|dark overrides the system setting. */(()=>{const apply=()=>{const q=new URLSearchParams(location.hash.slice(1)),r=document.documentElement;r.classList.toggle('embed',q.get('embed')==='1');const t=q.get('theme');if(t==='light'||t==='dark')r.dataset.theme=t;else delete r.dataset.theme};apply();addEventListener('hashchange',apply)})();</script></head><body>
+<header><h1>@@TITLE@@</h1><span class="m" id="stats"></span></header>
+<div id="bar"><label>Filter <input id="filter" type="search" placeholder="path, handler or package"></label>
+<label>Framework <select id="framework"><option value="">all</option></select></label>
+<label title="How many dotted segments of a module name to show for the packages a handler reaches">Packages at depth <select id="depth"></select></label></div>
+<main>
+<h2>Routes served</h2><div id="routes"></div>
+<h2>Requests made</h2><div id="outbound"></div>
+</main>
+<script type="application/json" id="config">@@CONFIG@@</script>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
+const q=new URLSearchParams(location.hash.slice(1));
+const h=(tag,props={},kids=[])=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const maxDepth=Math.max(1,...D.routes.flatMap(r=>r.modules.map(m=>m.split('.').length)));
+let depth=Math.min(+q.get('depth')||2,maxDepth),open=new Set();
+for(let d=1;d<=maxDepth;d++)$('depth').append(h('option',{value:d,textContent:d,selected:d===depth}));
+[...new Set(D.routes.map(r=>r.framework))].sort().forEach(f=>$('framework').append(h('option',{value:f,textContent:f})));
+$('filter').value=q.get('q')||'';
+const pkg=m=>m.split('.').slice(0,depth).join('.');
+const src=Object.fromEntries(D.config_sources.map(s=>[s.id,s]));
+const verb=m=>h('span',{className:'verb '+(['GET','POST','PUT','PATCH','DELETE'].includes(m)?m:'v-other'),textContent:m});
+const chips=xs=>xs.map(x=>h('span',{className:'chip',textContent:x}));
+const SRC=new Map(Object.entries(src));
+const GROUP_KIND={settings:'settings class',argparse:'argparse',cli:'command'};
+const srcLabel=s=>{const g=s.group&&SRC.get(s.group);if(g)return `${g.name} › ${s.name}`;if(s.kind==='env')return '$'+s.name;if(s.kind==='file'||s.kind==='dotenv')return s.name;return `${s.name} (${GROUP_KIND[s.kind]||s.kind})`};
+const cfgName=id=>src[id]?srcLabel(src[id]):id;
+function routes(){
+ const box=$('routes');box.replaceChildren();
+ const f=$('filter').value.toLowerCase(),fw=$('framework').value;
+ const rows=D.routes.map((r,i)=>[r,i]).filter(([r])=>(!fw||r.framework===fw)&&(!f||[r.path,r.handler_text,...r.modules].some(x=>x.toLowerCase().includes(f))));
+ $('stats').textContent=`${D.routes.length} route${D.routes.length===1?'':'s'} · ${D.outbound.length} outbound request${D.outbound.length===1?'':'s'} · ${D.files} files`;
+ if(!D.routes.length){box.append(h('p',{className:'empty',textContent:'No routes found. Recognised: FastAPI and Starlette-style decorators (@app.get, @router.post, include_router prefixes), Flask (@app.route, blueprints and url_prefix), Django urlpatterns (path, re_path, include, as_view) and gRPC servicers (classes deriving from a *_pb2_grpc *Servicer).'}));return}
+ const tb=h('tbody');
+ rows.forEach(([r,i])=>{
+  const pk=[...new Set(r.modules.map(pkg))];
+  const tr=h('tr',{className:'route'+(open.has(i)?' open':''),title:'Click for details'},[
+   h('td',{},[verb(r.method)]),
+   h('td',{},[h('code',{textContent:r.path}),...(r.mounted?[]:[h('div',{className:'warn',textContent:'router never seen mounted: prefix may be missing'})])]),
+   h('td',{},[h('code',{textContent:r.handler_text}),h('div',{className:'m',textContent:`${r.framework} · ${r.file}:${r.line}`})]),
+   h('td',{},chips(pk)),
+   h('td',{textContent:r.outbound.length||''}),
+   h('td',{},chips(r.config.filter(id=>!(src[id]&&D.config_sources.some(s=>s.group===id&&r.config.includes(s.id)))).map(cfgName)))]);
+  tr.onclick=()=>{open.has(i)?open.delete(i):open.add(i);routes()};
+  tb.append(tr);
+  if(open.has(i))tb.append(h('tr',{},[h('td',{className:'detail',colSpan:6},[
+   h('b',{textContent:'Modules reached'}),h('ul',{},r.modules.map(m=>h('li',{},[h('code',{textContent:m})]))),
+   h('b',{textContent:'Requests made on the way'}),r.outbound.length?h('ul',{},r.outbound.map(k=>{const o=D.outbound[k];return h('li',{},[verb(o.method),document.createTextNode(' '),h('code',{textContent:o.url}),h('span',{className:'m',textContent:` · ${o.function}`})])})):h('p',{className:'m',textContent:'None.'}),
+   h('b',{textContent:'Configuration read on the way'}),r.config.length?h('ul',{},r.config.map(id=>h('li',{textContent:cfgName(id)}))):h('p',{className:'m',textContent:'None traced.'})])]))});
+ box.append(h('table',{},[h('thead',{},[h('tr',{},['Method','Path','Handler','Packages reached','Requests','Configuration'].map(t=>h('th',{textContent:t})))]),tb]))}
+function outbound(){
+ const box=$('outbound');box.replaceChildren();
+ if(!D.outbound.length){box.append(h('p',{className:'empty',textContent:'No requests found. Recognised: requests, httpx and aiohttp, called directly or through a client or session object.'}));return}
+ box.append(h('table',{},[h('thead',{},[h('tr',{},['Method','URL','Library','Made in'].map(t=>h('th',{textContent:t})))]),
+  h('tbody',{},D.outbound.map(o=>h('tr',{},[h('td',{},[verb(o.method)]),
+   h('td',{},[h('code',{textContent:o.url}),...(o.url_kind==='literal'?[]:[h('div',{className:'m',textContent:o.url_kind==='template'?'built from an f-string':'computed at run time'})])]),
+   h('td',{textContent:o.library}),h('td',{},[h('code',{textContent:o.function}),h('div',{className:'m',textContent:`${o.file}:${o.line}`})])])))]))}
+$('filter').oninput=routes;$('framework').onchange=routes;$('depth').onchange=()=>{depth=+$('depth').value;routes()};
+routes();outbound();document.body.dataset.ready='1';
+window.__api={get rows(){return [...document.querySelectorAll('#routes tbody tr.route')].map(t=>t.textContent)}};
+</script></body></html>

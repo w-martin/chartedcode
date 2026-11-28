@@ -52,19 +52,28 @@ fn a_usage_error_exits_2_and_says_what_is_wrong() {
 }
 
 #[test]
+fn the_old_views_are_gone() {
+    for old in ["classes", "calls"] {
+        let (status, _, err) = run(&[old, &manifest("tests/fixtures/calls")]);
+        assert_eq!(status, 2, "{old}");
+        assert!(err.contains("unrecognized subcommand"), "{err}");
+    }
+}
+
+#[test]
 fn help_goes_to_standard_output() {
-    let (status, out, err) = run(&["flow", "--help"]);
+    let (status, out, err) = run(&["deps", "--help"]);
     assert_eq!(status, 0);
     assert!(err.is_empty());
     assert!(
-        out.contains("--no-source") && out.contains("--min-complexity"),
+        out.contains("--pyproject") && out.contains("--stdlib"),
         "{out}"
     );
 }
 
 #[test]
 fn a_missing_path_exits_1_with_a_message() {
-    let (status, out, err) = run(&["calls", "/definitely/not/here", "--format", "json"]);
+    let (status, out, err) = run(&["deps", "/definitely/not/here", "--format", "json"]);
     assert_eq!(status, 1);
     assert!(out.is_empty());
     assert!(
@@ -78,7 +87,7 @@ fn a_directory_without_python_exits_1() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_empty");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create");
-    let (status, _, err) = run(&["classes", &dir.to_string_lossy(), "--format", "json"]);
+    let (status, _, err) = run(&["deps", &dir.to_string_lossy(), "--format", "json"]);
     assert_eq!(status, 1);
     assert!(err.contains("no Python files found"), "{err}");
 }
@@ -86,30 +95,27 @@ fn a_directory_without_python_exits_1() {
 #[test]
 fn json_goes_to_standard_output_by_default() {
     let (status, out, err) = run(&[
-        "calls",
-        &manifest("tests/fixtures/calls"),
+        "api",
+        &manifest("tests/fixtures/layered"),
         "--format",
         "json",
-        "--no-gitignore",
     ]);
     assert_eq!(status, 0, "{err}");
     let data: Value = serde_json::from_str(&out).expect("one JSON document");
-    assert_eq!(data["schema_version"], 1);
-    assert!(data["calls"].as_array().is_some_and(|c| !c.is_empty()));
-    assert!(
-        data["cfgs"].as_array().is_some_and(Vec::is_empty),
-        "graphs only for the flow view"
-    );
+    assert_eq!(data["schema_version"], 2);
+    assert!(data["routes"].as_array().is_some_and(|r| !r.is_empty()));
+    assert!(data["deps"].as_array().is_some_and(|d| !d.is_empty()));
 }
 
 #[test]
 fn output_goes_to_the_named_file_and_nothing_to_standard_output() {
     let path = scratch_file("cli_out.json");
     let (status, out, _) = run(&[
-        "classes",
+        "deps",
         &manifest("tests/fixtures/imports"),
         "--format",
         "json",
+        "--no-gitignore",
         "-o",
         &path.to_string_lossy(),
     ]);
@@ -117,78 +123,141 @@ fn output_goes_to_the_named_file_and_nothing_to_standard_output() {
     assert!(out.is_empty());
     let data: Value =
         serde_json::from_str(&fs::read_to_string(&path).expect("file written")).expect("JSON");
-    assert!(data["edges"].as_array().is_some_and(|e| !e.is_empty()));
+    assert!(data["imports"].as_array().is_some_and(|e| !e.is_empty()));
 }
 
 #[test]
-fn html_is_written_to_the_named_file() {
-    let path = scratch_file("cli_out.html");
-    let (status, out, err) = run(&[
-        "calls",
-        &manifest("tests/fixtures/calls"),
-        "-o",
-        &path.to_string_lossy(),
-    ]);
-    assert_eq!(status, 0, "{err}");
-    assert!(out.is_empty());
-    assert!(fs::read_to_string(&path)
-        .expect("file written")
-        .starts_with("<!doctype html>"));
+fn each_view_writes_its_page() {
+    for view in ["deps", "api", "flow"] {
+        let path = scratch_file(&format!("cli_{view}.html"));
+        let (status, out, err) = run(&[
+            view,
+            &manifest("tests/fixtures/layered"),
+            "-o",
+            &path.to_string_lossy(),
+        ]);
+        assert_eq!(status, 0, "{view}: {err}");
+        assert!(out.is_empty());
+        let page = fs::read_to_string(&path).expect("file written");
+        assert!(page.starts_with("<!doctype html>"), "{view}");
+        assert!(page.contains(&format!(
+            "— {}",
+            if view == "deps" {
+                "dependencies"
+            } else if view == "api" {
+                "API"
+            } else {
+                "flow"
+            }
+        )));
+    }
 }
 
 #[test]
-fn flow_options_reach_the_page() {
-    let path = scratch_file("cli_flow.html");
-    let (status, _, err) = run(&[
-        "flow",
-        &manifest("tests/fixtures/flow"),
-        "--no-source",
-        "--min-complexity",
-        "3",
-        "-o",
-        &path.to_string_lossy(),
-    ]);
-    assert_eq!(status, 0, "{err}");
-    let page = fs::read_to_string(&path).expect("file written");
-    let open = "<script type=\"application/json\" id=\"data\">";
-    let start = page.find(open).expect("data") + open.len();
-    let data: Value =
-        serde_json::from_str(&page[start..start + page[start..].find("</script>").expect("end")])
-            .expect("JSON");
-    let cfgs = data["cfgs"].as_array().expect("cfgs");
-    assert!(!cfgs.is_empty() && cfgs.iter().all(|g| g["complexity"].as_u64() >= Some(3)));
-    let texts_empty = cfgs
-        .iter()
-        .flat_map(|g| g["blocks"].as_array().expect("blocks"))
-        .flat_map(|b| b["lines"].as_array().expect("lines"))
-        .all(|l| l["text"] == "");
-    assert!(texts_empty, "--no-source leaves the text out");
-}
-
-#[test]
-fn private_names_can_start_shown() {
-    let path = scratch_file("cli_private.html");
+fn the_standard_library_can_start_shown() {
+    let path = scratch_file("cli_stdlib.html");
     let (status, _, _) = run(&[
-        "calls",
-        &manifest("tests/fixtures/calls"),
-        "--include-private",
+        "deps",
+        &manifest("tests/fixtures/layered"),
+        "--stdlib",
         "-o",
         &path.to_string_lossy(),
     ]);
     assert_eq!(status, 0);
     assert!(fs::read_to_string(&path)
         .expect("file written")
-        .contains("\"showPrivate\":true"));
+        .contains("\"showStdlib\":true"));
 }
 
 #[test]
 fn an_unwritable_output_path_exits_1() {
     let (status, _, err) = run(&[
-        "calls",
+        "deps",
         &manifest("tests/fixtures/calls"),
         "-o",
         "/definitely/not/here/out.html",
     ]);
     assert_eq!(status, 1);
     assert!(err.contains("cannot write"), "{err}");
+}
+
+#[test]
+fn check_lists_each_violation_with_its_line_and_exits_1() {
+    let (status, out, err) = run(&["check", &manifest("tests/fixtures/layered")]);
+    assert_eq!(status, 1, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "shop/core/db.py:3: shop.core.db imports requests: `shop.core` may not import `requests`",
+            "shop/core/db.py:5: shop.core.db imports shop.services.orders: layer `shop.core` may not import \
+             `shop.services`, which is above it",
+            "shop/worker.py:1: shop.worker imports shop.api: `shop.worker` and `shop.api` are peers in one layer",
+            "3 violations in 18 import statements checked against 4 layers and 1 forbidden import from \
+             pyproject.toml",
+        ]
+    );
+}
+
+#[test]
+fn check_as_json_is_the_report() {
+    let (status, out, _) = run(&[
+        "check",
+        &manifest("tests/fixtures/layered"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(status, 1);
+    let report: Value = serde_json::from_str(&out).expect("JSON");
+    assert_eq!(report["violations"].as_array().map(Vec::len), Some(3));
+    assert_eq!(report["ignore_type_checking"], true);
+}
+
+#[test]
+fn check_passes_when_the_rules_hold_and_fails_on_a_rule_naming_nothing() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_rules");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("app")).expect("create");
+    fs::write(dir.join("app/__init__.py"), "").expect("write");
+    fs::write(dir.join("app/top.py"), "from app import low\n").expect("write");
+    fs::write(dir.join("app/low.py"), "import json\n").expect("write");
+    let rules = |text: &str| {
+        fs::write(
+            dir.join("pyproject.toml"),
+            format!("[tool.chartedcode]\n{text}\n"),
+        )
+        .expect("write");
+        run(&["check", &dir.to_string_lossy()])
+    };
+    let (status, out, _) = rules(r#"layers = ["app.top", "app.low"]"#);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.starts_with("0 violations"), "{out}");
+    let (status, out, _) = rules(r#"layers = ["app.top", "app.lowe"]"#);
+    assert_eq!(status, 1);
+    assert!(out.contains("`app.lowe` matches no module"), "{out}");
+    let (status, _, err) = rules(r#"layers = "app.top""#);
+    assert_eq!(status, 1);
+    assert!(err.contains("layers: expected a list"), "{err}");
+    let (status, _, err) = rules(r#"layer = ["app.top"]"#);
+    assert_eq!(status, 1);
+    assert!(err.contains("unknown key `layer`"), "{err}");
+}
+
+#[test]
+fn check_without_rules_exits_2() {
+    let (status, _, err) = run(&["check", &manifest("tests/fixtures/calls")]);
+    assert_eq!(status, 2);
+    assert!(err.contains("no [tool.chartedcode] rules found"), "{err}");
+}
+
+#[test]
+fn a_named_pyproject_is_used_instead_of_the_nearest() {
+    let (status, out, err) = run(&[
+        "check",
+        &manifest("tests/fixtures/calls"),
+        "--pyproject",
+        &manifest("tests/fixtures/layered/pyproject.toml"),
+    ]);
+    assert_eq!(status, 1, "{err}");
+    assert!(out.contains("`shop.cli` matches no module"), "{out}");
 }

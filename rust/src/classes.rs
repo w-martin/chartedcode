@@ -1,107 +1,63 @@
-//! Relationships between classes: inheritance, field types and Protocol conformance.
+//! What the call graph and the configuration pass need to know about classes: their resolved bases, the
+//! classes outside the project they derive from, and which classes satisfy each Protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use crate::model::{unique_ids, Binding, ClassEdge, Project, UnresolvedRef};
+use crate::model::{Binding, Project};
 use crate::resolve::{Res, Resolver};
 
-/// The classes' ids and relationships, and what the call graph needs to know about them.
 pub(crate) struct ClassGraph {
-    pub(crate) ids: Vec<String>,
-    pub(crate) edges: Vec<ClassEdge>,
     /// For each class, the project classes its bases resolve to.
     pub(crate) resolved_bases: Vec<Vec<usize>>,
+    /// For each class, the dotted names outside the project that its bases are (`pydantic_settings.BaseSettings`).
+    pub(crate) external_bases: Vec<Vec<String>>,
     /// For each Protocol, the classes whose method names satisfy it.
     pub(crate) implementers: BTreeMap<usize, Vec<usize>>,
-    pub(crate) externals: BTreeSet<String>,
-    pub(crate) unresolved: Vec<UnresolvedRef>,
-}
-
-fn edge(kind: &str, from: &str, to: &str, evidence: &str, written: String) -> ClassEdge {
-    ClassEdge {
-        kind: kind.into(),
-        from: from.into(),
-        to: to.into(),
-        evidence: evidence.into(),
-        written,
-    }
 }
 
 pub(crate) fn build(project: &Project, r: &Resolver) -> ClassGraph {
-    let Project { mods, classes, .. } = project;
-    let ids = unique_ids(
-        classes
-            .iter()
-            .map(|c| format!("{}::{}", mods[c.module].rel, c.name)),
-    );
+    let Project { classes, .. } = project;
     let mut graph = ClassGraph {
-        edges: vec![],
         resolved_bases: vec![vec![]; classes.len()],
+        external_bases: vec![vec![]; classes.len()],
         implementers: BTreeMap::new(),
-        externals: BTreeSet::new(),
-        unresolved: vec![],
-        ids,
     };
     let mut protocols: BTreeSet<usize> = BTreeSet::new();
     for (i, c) in classes.iter().enumerate() {
         for b in &c.bases {
-            let (to, ev) = match r.resolve(c.module, b, Some(i)) {
-                Res::Class(j, ev) => {
-                    graph.resolved_bases[i].push(j);
-                    (graph.ids[j].clone(), ev)
-                }
-                res => {
-                    if b.rsplit('.').next() == Some("Protocol") {
-                        protocols.insert(i);
-                    }
-                    graph.externals.insert(b.clone());
-                    let ev = if matches!(res, Res::Unresolved) {
-                        graph.unresolved.push(UnresolvedRef {
-                            within: graph.ids[i].clone(),
-                            reference: b.clone(),
-                        });
-                        "unresolved"
-                    } else {
-                        "external"
-                    };
-                    (format!("ext:{b}"), ev)
-                }
-            };
-            graph
-                .edges
-                .push(edge("inherits", &graph.ids[i], &to, ev, b.clone()));
-        }
-    }
-
-    // Composition: field type names that resolve to a project class.
-    for (i, c) in classes.iter().enumerate() {
-        let mut seen = BTreeSet::new();
-        for a in &c.attrs {
-            for t in &a.refs {
-                match r.resolve(c.module, t, None) {
-                    Res::Class(j, ev) if seen.insert((a.name.clone(), j)) => {
-                        let written = format!("{}: {}", a.name, a.ty);
-                        graph.edges.push(edge(
-                            "composes",
-                            &graph.ids[i],
-                            &graph.ids[j],
-                            ev,
-                            written,
-                        ));
-                    }
-                    Res::Unresolved => graph.unresolved.push(UnresolvedRef {
-                        within: graph.ids[i].clone(),
-                        reference: t.clone(),
-                    }),
-                    _ => {}
-                }
+            if let Res::Class(j) = r.resolve(c.module, b, Some(i)) {
+                graph.resolved_bases[i].push(j);
+                continue;
             }
+            let parts: Vec<&str> = b.split('.').collect();
+            let name = r
+                .external_name(c.module, &parts)
+                .unwrap_or_else(|| b.clone());
+            if name.rsplit('.').next() == Some("Protocol") {
+                protocols.insert(i);
+            }
+            graph.external_bases[i].push(name);
         }
     }
-
     implements(project, r, &protocols, &mut graph);
     graph
+}
+
+impl ClassGraph {
+    /// Every external base of `class` and of its project ancestors.
+    pub(crate) fn all_external_bases(&self, class: usize) -> BTreeSet<&str> {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![class];
+        let mut out = BTreeSet::new();
+        while let Some(k) = stack.pop() {
+            if seen.insert(k) {
+                out.extend(self.external_bases[k].iter().map(String::as_str));
+                stack.extend(&self.resolved_bases[k]);
+            }
+        }
+        out
+    }
 }
 
 /// Protocol conformance by method names; signatures are not compared.
@@ -151,7 +107,6 @@ fn implements(
                 .collect()
         })
         .collect();
-    let mut found: Vec<ClassEdge> = vec![];
     let mut implementers: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &p in protocols {
         let need: BTreeSet<&str> = classes[p]
@@ -171,18 +126,9 @@ fn implements(
                 continue;
             }
             if need.is_subset(&all_methods(i)) {
-                let written = need.iter().copied().collect::<Vec<_>>().join(", ");
-                found.push(edge(
-                    "implements",
-                    &graph.ids[i],
-                    &graph.ids[p],
-                    "method-names",
-                    written,
-                ));
                 implementers.entry(p).or_default().push(i);
             }
         }
     }
-    graph.edges.extend(found);
     graph.implementers = implementers;
 }

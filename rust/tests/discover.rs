@@ -81,7 +81,7 @@ fn a_single_file_is_analysed_on_its_own() {
     let root = project("discover_single_file");
     let analysis = analyze(&root.join("sub/b.py"), &Options::default()).expect("file analyses");
     assert_eq!(analysis.files, 1);
-    assert_eq!(analysis.functions[0].file, "b");
+    assert_eq!(analysis.functions[0].file, "b.py");
 }
 
 #[test]

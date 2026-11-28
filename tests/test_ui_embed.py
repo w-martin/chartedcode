@@ -12,7 +12,7 @@ pytestmark = [pytest.mark.ui, requires_chrome]
 
 LIGHT_BACKGROUND = "#fff"
 DARK_BACKGROUND = "#0f172a"
-PAGES = [("classes", "imports"), ("calls", "calls"), ("flow", "flow")]
+PAGES = [("deps", "layered"), ("api", "layered"), ("flow", "layered")]
 
 
 @pytest.fixture(scope="module", params=PAGES, ids=[view for view, _ in PAGES])
@@ -34,11 +34,11 @@ def test_the_page_starts_in_its_full_form_with_the_system_theme(states: dict[str
 
 
 def test_embed_hides_the_header_and_gives_the_diagram_the_room(states: dict[str, Any]) -> None:
-    """The header and legend go; the diagram grows; the status line stays where there is one."""
+    """The header and legend go; the content moves up; the status line stays where there is one."""
     embedded = states["embed"]
     assert embedded["embed"]
     assert embedded["headerHeight"] == 0
-    assert embedded["svgHeight"] > states["initial"]["svgHeight"]
+    assert embedded["contentTop"] < states["initial"]["contentTop"]
     assert embedded["hintVisible"] in {True, None}
     assert embedded["boxes"] == states["initial"]["boxes"]
 

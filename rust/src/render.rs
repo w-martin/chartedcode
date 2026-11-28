@@ -1,29 +1,30 @@
-//! Writing the self-contained HTML diagrams.
+//! Writing the self-contained HTML pages.
 //!
 //! Each page holds its data, the layout engine and the viewer code, so it works offline and needs no server.
-
-use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 use crate::bundle::{summary, Summary};
-use crate::model::{Analysis, CallEdge, CallStats, ClassEdge, ClassNode, FlowGraph, FunctionNode};
+use crate::model::{
+    Analysis, CallEdge, ConfigSource, ConfigUse, ContractReport, DepLevel, EntryPoint,
+    ExternalPackage, FunctionNode, ImportEdge, ModuleNode, OutboundCall, Route,
+};
 
 /// elkjs 0.11.0, unmodified (EPL-2.0; see NOTICE). Its checksum is recorded beside it and tested.
 const ELK: &str = include_str!("../assets/elk.bundled.js");
-const CLASSES: &str = include_str!("../assets/classes.html");
-const CALLS: &str = include_str!("../assets/calls.html");
+const DEPS: &str = include_str!("../assets/deps.html");
+const API: &str = include_str!("../assets/api.html");
 const FLOW: &str = include_str!("../assets/flow.html");
-const HUB: &str = include_str!("../assets/hub.html");
+const INDEX: &str = include_str!("../assets/index.html");
 
-/// Which diagram to draw.
+/// Which page to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// Inheritance, Protocol conformance and field types.
-    Classes,
-    /// Calls between functions, with call order and an execution-flow view.
-    Calls,
-    /// The control-flow graph of each function.
+    /// Packages and the direction of their imports, with cycles, layers and declared rules.
+    Deps,
+    /// The HTTP and RPC routes served and the requests made.
+    Api,
+    /// From each entry point: the packages it reaches and the configuration they get.
     Flow,
 }
 
@@ -32,8 +33,8 @@ impl View {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Classes => "classes",
-            Self::Calls => "calls",
+            Self::Deps => "deps",
+            Self::Api => "api",
             Self::Flow => "flow",
         }
     }
@@ -42,34 +43,34 @@ impl View {
 /// How the page starts out.
 #[derive(Clone, Debug, Default)]
 pub struct RenderOptions {
-    /// Start with private names (a single leading underscore) shown.
-    pub show_private: bool,
-    /// For the control-flow view, only include functions of at least this complexity.
-    pub min_complexity: usize,
+    /// Start with standard-library packages shown in the dependency graph.
+    pub show_stdlib: bool,
 }
 
 #[derive(Serialize)]
 struct Config {
-    #[serde(rename = "showPrivate")]
-    show_private: bool,
+    #[serde(rename = "showStdlib")]
+    show_stdlib: bool,
 }
 
 #[derive(Serialize)]
-struct ClassesData<'a> {
+struct DepsData<'a> {
     root: &'a str,
     files: usize,
-    nodes: &'a [ClassNode],
-    edges: &'a [ClassEdge],
+    modules: &'a [ModuleNode],
+    imports: &'a [ImportEdge],
+    externals: &'a [ExternalPackage],
+    deps: &'a [DepLevel],
+    contracts: &'a Option<ContractReport>,
 }
 
 #[derive(Serialize)]
-struct CallsData<'a> {
+struct ApiData<'a> {
     root: &'a str,
     files: usize,
-    functions: &'a [FunctionNode],
-    calls: &'a [CallEdge],
-    external_functions: &'a BTreeSet<String>,
-    call_stats: &'a CallStats,
+    routes: &'a [Route],
+    outbound: &'a [OutboundCall],
+    config_sources: &'a [ConfigSource],
 }
 
 #[derive(Serialize)]
@@ -77,7 +78,11 @@ struct FlowData<'a> {
     root: &'a str,
     files: usize,
     functions: &'a [FunctionNode],
-    cfgs: Vec<&'a FlowGraph>,
+    calls: &'a [CallEdge],
+    entry_points: &'a [EntryPoint],
+    config_sources: &'a [ConfigSource],
+    config_uses: &'a [ConfigUse],
+    max_depth: usize,
 }
 
 /// JSON that is safe inside a `<script>` element: `<` is written as `<`, so `</script>` and `<!--` cannot appear.
@@ -122,43 +127,46 @@ pub fn render_html(
     options: &RenderOptions,
 ) -> Result<String, serde_json::Error> {
     let root = analysis.root.as_str();
+    let files = analysis.files;
     let (template, data) = match view {
-        View::Classes => (
-            CLASSES,
-            serde_json::to_string(&ClassesData {
+        View::Deps => (
+            DEPS,
+            serde_json::to_string(&DepsData {
                 root,
-                files: analysis.files,
-                nodes: &analysis.nodes,
-                edges: &analysis.edges,
+                files,
+                modules: &analysis.modules,
+                imports: &analysis.imports,
+                externals: &analysis.externals,
+                deps: &analysis.deps,
+                contracts: &analysis.contracts,
             })?,
         ),
-        View::Calls => (
-            CALLS,
-            serde_json::to_string(&CallsData {
+        View::Api => (
+            API,
+            serde_json::to_string(&ApiData {
                 root,
-                files: analysis.files,
-                functions: &analysis.functions,
-                calls: &analysis.calls,
-                external_functions: &analysis.external_functions,
-                call_stats: &analysis.call_stats,
+                files,
+                routes: &analysis.routes,
+                outbound: &analysis.outbound,
+                config_sources: &analysis.config_sources,
             })?,
         ),
         View::Flow => (
             FLOW,
             serde_json::to_string(&FlowData {
                 root,
-                files: analysis.files,
+                files,
                 functions: &analysis.functions,
-                cfgs: analysis
-                    .cfgs
-                    .iter()
-                    .filter(|g| g.complexity >= options.min_complexity)
-                    .collect(),
+                calls: &analysis.calls,
+                entry_points: &analysis.entry_points,
+                config_sources: &analysis.config_sources,
+                config_uses: &analysis.config_uses,
+                max_depth: analysis.deps.len().max(1),
             })?,
         ),
     };
     let config = serde_json::to_string(&Config {
-        show_private: options.show_private,
+        show_stdlib: options.show_stdlib,
     })?;
     Ok(fill(
         template,
@@ -172,87 +180,25 @@ pub fn render_html(
 }
 
 #[derive(Serialize)]
-struct HubEntry {
-    id: String,
-    name: String,
-    module: String,
-    value: usize,
-}
-
-#[derive(Serialize)]
-struct HubData<'a> {
+struct IndexData<'a> {
     root: &'a str,
     version: &'static str,
     summary: Summary,
-    complex: Vec<HubEntry>,
-    busiest: Vec<HubEntry>,
-    untraced: Vec<HubEntry>,
 }
 
-/// Whether a name or any part of its module starts with a single underscore (dunder names do not count).
-fn is_private(name: &str, module: &str) -> bool {
-    name.split('.')
-        .chain(module.split('.'))
-        .any(|part| part.starts_with('_') && !(part.starts_with("__") && part.ends_with("__")))
-}
-
-const HUB_LIST_LENGTH: usize = 10;
-
-/// The ten functions with the largest `value`, largest first (ties by id), skipping private ones unless asked.
-fn top(
-    analysis: &Analysis,
-    options: &RenderOptions,
-    value: impl Fn(&FunctionNode) -> usize,
-) -> Vec<HubEntry> {
-    let mut rows: Vec<HubEntry> = analysis
-        .functions
-        .iter()
-        .filter(|f| !f.synthetic && (options.show_private || !is_private(&f.name, &f.module)))
-        .map(|f| HubEntry {
-            id: f.id.clone(),
-            name: f.name.clone(),
-            module: f.module.clone(),
-            value: value(f),
-        })
-        .filter(|e| e.value > 0)
-        .collect();
-    rows.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.id.cmp(&b.id)));
-    rows.truncate(HUB_LIST_LENGTH);
-    rows
-}
-
-/// The front-door page: a summary, and tabs that show the other pages (which sit beside it in the same directory).
+/// The front page: totals, and tabs that show the other pages (which sit beside it in the same directory).
 ///
 /// # Errors
 ///
 /// If the summary cannot be written as JSON.
-pub(crate) fn render_hub(
-    analysis: &Analysis,
-    options: &RenderOptions,
-) -> Result<String, serde_json::Error> {
-    let complexity: BTreeMap<&str, usize> = analysis
-        .cfgs
-        .iter()
-        .map(|g| (g.function.as_str(), g.complexity))
-        .collect();
-    let mut calls_made: BTreeMap<&str, usize> = BTreeMap::new();
-    for edge in analysis.calls.iter().filter(|e| e.kind != "dispatches") {
-        *calls_made.entry(edge.from.as_str()).or_default() += edge.count;
-    }
-    let data = serde_json::to_string(&HubData {
+pub(crate) fn render_index(analysis: &Analysis) -> Result<String, serde_json::Error> {
+    let data = serde_json::to_string(&IndexData {
         root: &analysis.root,
         version: env!("CARGO_PKG_VERSION"),
         summary: summary(analysis),
-        complex: top(analysis, options, |f| {
-            complexity.get(f.id.as_str()).copied().unwrap_or(0)
-        }),
-        busiest: top(analysis, options, |f| {
-            calls_made.get(f.id.as_str()).copied().unwrap_or(0)
-        }),
-        untraced: top(analysis, options, |f| f.unresolved),
     })?;
     Ok(fill(
-        HUB,
+        INDEX,
         &[
             ("@@TITLE@@", &escape_html(&analysis.root)),
             ("@@DATA@@", &script_safe(&data)),

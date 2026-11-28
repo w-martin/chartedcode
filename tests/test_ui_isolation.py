@@ -11,7 +11,7 @@ from .ui_support import drive, requires_chrome
 pytestmark = [pytest.mark.ui, requires_chrome]
 
 JS = Path(__file__).parent / "js"
-PAGES = [("classes", "imports"), ("calls", "calls"), ("flow", "flow")]
+PAGES = [("deps", "layered"), ("api", "web"), ("flow", "layered")]
 
 
 def read(name: str) -> str:
@@ -34,7 +34,7 @@ def test_a_page_in_use_requests_nothing_and_stores_nothing(
 def test_the_recorder_does_see_an_image_a_fetch_and_a_script(render_page: Callable[[str, str], Path]) -> None:
     """The positive control: the same recorder reports deliberate requests, so a clean result above means something."""
     seen: dict[str, Any] = drive(
-        render_page("calls", "calls"), read("isolation_control.js"), early=read("net_recorder.js")
+        render_page("deps", "layered"), read("isolation_control.js"), early=read("net_recorder.js")
     )
     kinds = sorted(attempt.split(":")[0] for attempt in seen["attempts"])
     assert "img" in kinds

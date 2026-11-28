@@ -30,17 +30,17 @@ def test_the_version_is_the_same_everywhere() -> None:
 
 def test_the_executable_and_the_extension_write_identical_json(monkeypatch: pytest.MonkeyPatch, fixtures: Path) -> None:
     """Running inside the interpreter changes nothing about the result."""
-    arguments = ["flow", str(fixtures / "calls"), "--format", "json", "--no-gitignore"]
+    arguments = ["flow", str(fixtures / "layered"), "--format", "json"]
     monkeypatch.delenv(IN_PROCESS_VARIABLE, raising=False)
     separate = run_binary(arguments, capture=True)
     monkeypatch.setenv(IN_PROCESS_VARIABLE, "1")
     inside = run_binary(arguments, capture=True)
     assert separate.returncode == inside.returncode == 0
     assert separate.stdout == inside.stdout
-    assert json.loads(separate.stdout)["schema_version"] == 1
+    assert json.loads(separate.stdout)["schema_version"] == 2  # noqa: PLR2004
 
 
-@pytest.mark.parametrize("view", ["classes", "calls", "flow"])
+@pytest.mark.parametrize("view", ["deps", "api", "flow"])
 def test_the_executable_and_the_extension_write_identical_pages(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fixtures: Path, view: str
 ) -> None:
@@ -49,7 +49,7 @@ def test_the_executable_and_the_extension_write_identical_pages(
     for index, in_process in enumerate(("0", "1", "0")):
         monkeypatch.setenv(IN_PROCESS_VARIABLE, in_process)
         out = tmp_path / f"{view}{index}.html"
-        done = run_binary([view, str(fixtures / "calls"), "--no-gitignore", "-o", str(out)], capture=True)
+        done = run_binary([view, str(fixtures / "layered"), "-o", str(out)], capture=True)
         assert done.returncode == 0, done.stderr
         pages.append(out.read_text(encoding="utf-8"))
     assert pages[0] == pages[1] == pages[2]
@@ -61,17 +61,17 @@ def test_the_default_page_name_is_announced_and_written_in_the_current_directory
 ) -> None:
     """Without `-o` the page is `<project>-<view>.chartedcode.html`, and the program says so."""
     monkeypatch.chdir(tmp_path)
-    done = run_binary(["calls", str(fixtures / "calls"), "--no-gitignore"], capture=True)
+    done = run_binary(["deps", str(fixtures / "calls"), "--no-gitignore"], capture=True)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "wrote calls-calls.chartedcode.html"
-    assert (tmp_path / "calls-calls.chartedcode.html").read_text(encoding="utf-8").startswith("<!doctype html>")
+    assert done.stdout.strip() == "wrote calls-deps.chartedcode.html"
+    assert (tmp_path / "calls-deps.chartedcode.html").read_text(encoding="utf-8").startswith("<!doctype html>")
 
 
 def test_failures_have_exit_statuses_and_messages(fixtures: Path) -> None:
     """A usage error is 2, a failed analysis is 1 and names the path."""
     usage = run_binary(["nonsense"], capture=True)
     assert usage.returncode == EXIT_USAGE
-    missing = run_binary(["calls", str(fixtures / "missing"), "--format", "json"], capture=True)
+    missing = run_binary(["deps", str(fixtures / "missing"), "--format", "json"], capture=True)
     assert missing.returncode == EXIT_FAILURE
     assert "cannot read" in missing.stderr
     assert str(fixtures / "missing") in missing.stderr
@@ -84,7 +84,7 @@ def test_the_gitignore_is_respected_unless_turned_off(tmp_path: Path) -> None:
     (tmp_path / "skipped.py").write_text("def skipped():\n    pass\n", encoding="utf-8")
 
     def names(*extra: str) -> set[str]:
-        done = run_binary(["calls", str(tmp_path), "--format", "json", *extra], capture=True)
+        done = run_binary(["flow", str(tmp_path), "--format", "json", *extra], capture=True)
         assert done.returncode == 0, done.stderr
         return {f["name"] for f in json.loads(done.stdout)["functions"]}
 
@@ -115,8 +115,8 @@ def test_all_writes_a_set_that_verifies_and_is_the_same_from_the_extension(
     assert written[0] == written[1]
     assert sorted(written[0]) == [
         "analysis.json",
-        "calls.html",
-        "classes.html",
+        "api.html",
+        "deps.html",
         "flow.html",
         "index.html",
         "manifest.json",

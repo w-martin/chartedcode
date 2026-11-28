@@ -3,9 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::classes::ClassGraph;
-use crate::model::{
-    unique_ids, CallEdge, CallStats, Callee, Class, FlowTarget, Func, FunctionNode, Project,
-};
+use crate::model::{unique_ids, CallEdge, CallStats, Callee, Class, Func, FunctionNode, Project};
 use crate::resolve::{FoundSym, Res, Resolver, Sym, SymRes};
 
 pub(crate) enum Target {
@@ -154,7 +152,7 @@ impl CallCtx<'_, '_> {
             if WRAPPERS.contains(&last(x).as_str()) {
                 continue;
             }
-            if let Res::Class(c, _) = self.r.resolve(module, x, None) {
+            if let Res::Class(c) = self.r.resolve(module, x, None) {
                 if !out.contains(&c) {
                     out.push(c);
                 }
@@ -245,7 +243,7 @@ impl CallCtx<'_, '_> {
                 None => Outcome::Unresolved,
             },
             Callee::Name(n) => {
-                if f.params.iter().any(|p| p.0 == *n) || f.locals.contains_key(n) {
+                if f.params.iter().any(|p| p.name == *n) || f.locals.contains_key(n) {
                     return Outcome::Unresolved;
                 }
                 self.via_symbol(f.module, &[n.as_str()])
@@ -278,8 +276,8 @@ impl CallCtx<'_, '_> {
                 let typed = f
                     .params
                     .iter()
-                    .find(|p| p.0 == head)
-                    .map(|p| (p.1.clone(), "param-type"))
+                    .find(|p| p.name == head)
+                    .map(|p| (p.refs.clone(), "param-type"))
                     .or_else(|| f.locals.get(head).map(|l| (l.clone(), "local-type")));
                 if let Some((refs, ev)) = typed {
                     if parts.len() != 2 {
@@ -314,21 +312,23 @@ pub(crate) fn distinct_calls(calls: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Every function, the calls between them, and totals.
-/// What became of one call site, for the control-flow view.
-#[derive(Clone)]
+/// What became of one call site: the project functions it reaches (with the edge kind), if traced.
+#[derive(Clone, Default)]
 pub(crate) struct SiteInfo {
-    pub(crate) text: String,
-    pub(crate) status: &'static str,
-    pub(crate) step: Option<usize>,
-    pub(crate) targets: Vec<FlowTarget>,
+    pub(crate) traced: bool,
+    /// The target could not be determined (not a builtin or a call on an expression).
+    pub(crate) untraced: bool,
+    pub(crate) funcs: Vec<(usize, &'static str)>,
 }
 
+/// Every function, the calls between them, and totals.
 pub(crate) struct CallGraph {
     pub(crate) functions: Vec<FunctionNode>,
     pub(crate) calls: Vec<CallEdge>,
-    pub(crate) external: BTreeSet<String>,
     pub(crate) stats: CallStats,
+    /// Protocol method to implementer's method, by function index.
+    pub(crate) dispatch: Vec<(usize, usize)>,
+    pub(crate) ids: Vec<String>,
     /// For each function, one entry per call site, in the order of `Func::calls`.
     pub(crate) sites: Vec<Vec<SiteInfo>>,
 }
@@ -357,7 +357,12 @@ type CallKey = (String, String, &'static str, &'static str);
 type CallTotals = (usize, BTreeSet<String>, BTreeSet<usize>);
 
 /// Resolve every call site, number them in evaluation order, and add Protocol dispatch.
-pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -> CallGraph {
+pub(crate) fn build(
+    project: &Project,
+    r: &Resolver,
+    class_graph: &ClassGraph,
+    keys: &[String],
+) -> CallGraph {
     let Project {
         mods,
         classes,
@@ -383,17 +388,38 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
     let mut ignored_calls = 0usize;
     let mut agg: BTreeMap<CallKey, CallTotals> = BTreeMap::new();
     let mut synthetic: BTreeMap<usize, String> = BTreeMap::new();
-    let mut external: BTreeSet<String> = BTreeSet::new();
     let mut sites: Vec<Vec<SiteInfo>> = vec![vec![]; funcs.len()];
     for (fi, f) in funcs.iter().enumerate() {
         let mut step = 0usize;
+        // The class each call site constructs, for a method called on the new object (`Foo(x).run()`).
+        let mut built: Vec<Option<usize>> = Vec::with_capacity(f.calls.len());
         for site in &f.calls {
             let mut hits: Vec<(Edge, String)> = vec![];
-            let mut status = "ignored";
-            match cx.resolve_call(fi, &site.callee) {
+            let mut lost = false;
+            let outcome = match (&site.callee, &site.on_call) {
+                (Callee::Other, Some((j, method))) => match built.get(*j).copied().flatten() {
+                    Some(c) => match cx.find_method(c, method, false) {
+                        Some((t, _)) => {
+                            Outcome::Edges(vec![(Target::Func(t), "calls", "constructed")])
+                        }
+                        None => Outcome::Unresolved,
+                    },
+                    None => Outcome::Ignored,
+                },
+                _ => cx.resolve_call(fi, &site.callee),
+            };
+            built.push(match &outcome {
+                Outcome::Edges(es) => es.iter().find_map(|(t, kind, _)| match (t, *kind) {
+                    (Target::Ctor(c), "constructs") => Some(*c),
+                    (Target::Func(g), "constructs") => funcs[*g].owner,
+                    _ => None,
+                }),
+                _ => None,
+            });
+            match outcome {
                 Outcome::Ignored => ignored_calls += 1,
                 Outcome::Unresolved => {
-                    status = "untraced";
+                    lost = true;
                     unresolved_calls[fi].push(callee_text(&site.callee));
                 }
                 Outcome::Edges(es) => {
@@ -412,16 +438,17 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
             }
             if hits.is_empty() {
                 sites[fi].push(SiteInfo {
-                    text: callee_text(&site.callee),
-                    status,
-                    step: None,
-                    targets: vec![],
+                    untraced: lost,
+                    ..SiteInfo::default()
                 });
                 continue;
             }
             step += 1;
-            let mut targets = vec![];
+            let mut reached = vec![];
             for ((t, kind, ev), text) in hits {
+                if let Target::Func(j) = t {
+                    reached.push((j, kind));
+                }
                 let to = match t {
                     Target::Func(j) => fids[j].clone(),
                     Target::Ctor(c) => synthetic
@@ -433,16 +460,8 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
                             )
                         })
                         .clone(),
-                    Target::Ext(name) => {
-                        external.insert(name.clone());
-                        format!("ext:{name}")
-                    }
+                    Target::Ext(name) => format!("ext:{name}"),
                 };
-                targets.push(FlowTarget {
-                    kind: kind.into(),
-                    to: to.clone(),
-                    evidence: ev.into(),
-                });
                 let totals = agg.entry((fids[fi].clone(), to, kind, ev)).or_default();
                 totals.0 += 1;
                 if totals.1.len() < 3 {
@@ -451,10 +470,9 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
                 totals.2.insert(step);
             }
             sites[fi].push(SiteInfo {
-                text: callee_text(&site.callee),
-                status: "traced",
-                step: Some(step),
-                targets,
+                traced: true,
+                untraced: false,
+                funcs: reached,
             });
         }
     }
@@ -464,6 +482,7 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
         .filter(|k| k.2 != "dispatches")
         .map(|k| k.1.clone())
         .collect();
+    let mut dispatch = vec![];
     for (&p, implementers) in &class_graph.implementers {
         for (fi, f) in funcs.iter().enumerate() {
             if f.owner != Some(p) || !called.contains(&fids[fi]) {
@@ -471,6 +490,7 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
             }
             for &i in implementers {
                 if let Some((t, _)) = cx.find_method(i, &f.name, false) {
+                    dispatch.push((fi, t));
                     let key = (
                         fids[fi].clone(),
                         fids[t].clone(),
@@ -496,11 +516,10 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
                     Some(c) => format!("{}.{}", classes[c].name, f.name),
                     None => f.name.clone(),
                 },
-                module: mods[f.module].dotted.clone(),
-                file: mods[f.module].rel.clone(),
-                class: f.owner.map(|c| class_graph.ids[c].clone()),
+                module: keys[f.module].clone(),
+                file: format!("{}.py", mods[f.module].rel),
+                line: f.line,
                 unresolved: unresolved_calls[i].len(),
-                unresolved_distinct: distinct.len(),
                 unresolved_examples: distinct.into_iter().take(5).collect(),
                 synthetic: false,
             }
@@ -510,11 +529,10 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
         functions.push(FunctionNode {
             id: id.clone(),
             name: format!("{}.__init__", classes[*c].name),
-            module: mods[classes[*c].module].dotted.clone(),
-            file: mods[classes[*c].module].rel.clone(),
-            class: Some(class_graph.ids[*c].clone()),
+            module: keys[classes[*c].module].clone(),
+            file: format!("{}.py", mods[classes[*c].module].rel),
+            line: classes[*c].line,
             unresolved: 0,
-            unresolved_distinct: 0,
             unresolved_examples: vec![],
             synthetic: true,
         });
@@ -545,8 +563,9 @@ pub(crate) fn build(project: &Project, r: &Resolver, class_graph: &ClassGraph) -
     CallGraph {
         functions,
         calls,
-        external,
         stats,
         sites,
+        dispatch,
+        ids: fids,
     }
 }

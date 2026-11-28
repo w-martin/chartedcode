@@ -1,4 +1,4 @@
-//! Writing every diagram of a project as a set of files, with a manifest that describes them.
+//! Writing every page of a project as a set of files, with a manifest that describes them.
 
 use std::fs;
 use std::path::Path;
@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::model::Analysis;
-use crate::render::{render_html, render_hub, RenderOptions, View};
+use crate::render::{render_html, render_index, RenderOptions, View};
 
 /// The version of the manifest layout; it changes when a field is renamed, removed or reinterpreted.
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
 
 /// What was written, and enough about each file to verify and index it.
 ///
@@ -32,16 +32,20 @@ pub struct Manifest {
 pub struct Summary {
     pub files_analysed: usize,
     pub parse_failures: usize,
-    pub classes: usize,
-    pub class_relationships: usize,
-    pub functions: usize,
-    pub call_edges: usize,
-    pub untraced_calls: usize,
-    pub functions_with_flow: usize,
-    pub max_complexity: usize,
+    pub modules: usize,
+    pub top_level_packages: usize,
+    pub import_edges: usize,
+    /// Groups of modules that import each other at runtime.
+    pub module_cycles: usize,
+    /// Imports breaking a declared rule; `None` when the project declares none.
+    pub rule_violations: Option<usize>,
+    pub routes: usize,
+    pub outbound_calls: usize,
+    pub entry_points: usize,
+    pub config_sources: usize,
 }
 
-/// One file of the set: its name, what it holds (`index`, `classes`, `calls`, `flow` or `analysis`), size and SHA-256.
+/// One file of the set: its name, what it holds (`index`, `deps`, `api`, `flow` or `analysis`), size and SHA-256.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ManifestFile {
     pub name: String,
@@ -58,29 +62,26 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn summary(analysis: &Analysis) -> Summary {
+    let internal =
+        |l: &crate::model::DepLevel| l.nodes.iter().filter(|n| n.external.is_none()).count();
     Summary {
         files_analysed: analysis.files,
         parse_failures: analysis.parse_failures.len(),
-        classes: analysis.nodes.iter().filter(|n| !n.external).count(),
-        class_relationships: analysis.edges.len(),
-        functions: analysis.functions.iter().filter(|f| !f.synthetic).count(),
-        call_edges: analysis.calls.len(),
-        untraced_calls: analysis.call_stats.unresolved,
-        functions_with_flow: analysis.cfgs.len(),
-        max_complexity: analysis
-            .cfgs
-            .iter()
-            .map(|g| g.complexity)
-            .max()
-            .unwrap_or(0),
+        modules: analysis.modules.len(),
+        top_level_packages: analysis.deps.first().map_or(0, internal),
+        import_edges: analysis.imports.len(),
+        module_cycles: analysis.deps.last().map_or(0, |l| l.cycles.len()),
+        rule_violations: analysis.contracts.as_ref().map(|c| c.violations.len()),
+        routes: analysis.routes.len(),
+        outbound_calls: analysis.outbound.len(),
+        entry_points: analysis.entry_points.len(),
+        config_sources: analysis.config_sources.len(),
     }
 }
 
-/// Write `index.html` (the front door), `classes.html`, `calls.html`, `flow.html`, `analysis.json` and
+/// Write `index.html` (the front page), `deps.html`, `api.html`, `flow.html`, `analysis.json` and
 /// `manifest.json` into `dir`, creating it if needed. Other files already in `dir` are left alone; these six
 /// are replaced.
-///
-/// `analysis` should have been made with control flow, or the flow page and `analysis.json` will have none.
 ///
 /// # Errors
 ///
@@ -95,15 +96,19 @@ pub fn write_bundle(
     let mut pages = vec![(
         "index.html",
         "index",
-        render_hub(analysis, options).map_err(|e| e.to_string())?,
+        render_index(analysis).map_err(|e| e.to_string())?,
     )];
-    for (name, kind, view) in [
-        ("classes.html", "classes", View::Classes),
-        ("calls.html", "calls", View::Calls),
-        ("flow.html", "flow", View::Flow),
-    ] {
+    for view in [View::Deps, View::Api, View::Flow] {
         let page = render_html(view, analysis, options).map_err(|e| e.to_string())?;
-        pages.push((name, kind, page));
+        pages.push((
+            match view {
+                View::Deps => "deps.html",
+                View::Api => "api.html",
+                View::Flow => "flow.html",
+            },
+            view.name(),
+            page,
+        ));
     }
     pages.push(("analysis.json", "analysis", json));
     let mut files = vec![];

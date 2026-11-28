@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@TITLE@@ — chartedcode</title>
+<style>
+:root{--bg:#fff;--fg:#111827;--muted:#6b7280;--box:#eef2ff;--box-s:#4f46e5;--panel:#f3f4f6;--line:#d1d5db;--bad:#b91c1c}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155;--bad:#fca5a5}}
+:root[data-theme="dark"]{--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--box:#1e293b;--box-s:#818cf8;--panel:#1e293b;--line:#334155;--bad:#fca5a5}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+header{flex:none;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:15px;margin:0}
+nav{display:flex;gap:4px}
+button{font:inherit;padding:4px 12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;cursor:pointer}
+nav button[aria-selected="true"]{background:var(--box);border-color:var(--box-s);font-weight:600}
+#totals{color:var(--muted);font-size:13px}#totals .bad{color:var(--bad);font-weight:600}
+main{flex:1;min-height:0;position:relative}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+.hidden{visibility:hidden;pointer-events:none}
+</style>
+<script>/* Host options in the URL fragment: theme=light|dark overrides the system setting; view=deps|api|flow opens that tab. */
+(()=>{const apply=()=>{const t=new URLSearchParams(location.hash.slice(1)).get('theme'),r=document.documentElement;
+if(t==='light'||t==='dark')r.dataset.theme=t;else delete r.dataset.theme};apply();addEventListener('hashchange',apply)})();</script>
+</head><body>
+<header><h1>@@TITLE@@</h1>
+<nav role="tablist" aria-label="Pages">
+<button role="tab" data-view="deps" aria-selected="true">Dependencies</button>
+<button role="tab" data-view="api" aria-selected="false">API</button>
+<button role="tab" data-view="flow" aria-selected="false">Flow</button></nav>
+<span id="totals"></span></header>
+<main></main>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),s=D.summary;
+const VIEWS=['deps','api','flow'],TITLES={deps:'Dependencies',api:'API',flow:'Flow'};
+const params=new URLSearchParams(location.hash.slice(1)),frames={};
+const theme=()=>{const t=new URLSearchParams(location.hash.slice(1)).get('theme');return t==='light'||t==='dark'?t:''};
+const n=(k,w)=>`${k} ${w}${k===1?'':'s'}`;
+const parts=[n(s.top_level_packages,'package'),n(s.modules,'module'),n(s.module_cycles,'import cycle'),n(s.routes,'route'),n(s.entry_points,'entry point'),n(s.config_sources,'setting')];
+const tot=document.getElementById('totals');tot.textContent=parts.join(' · ');
+if(s.rule_violations!==null){tot.append(' · ',Object.assign(document.createElement('span'),{className:s.rule_violations?'bad':'',textContent:n(s.rule_violations,'rule violation')}))}
+tot.title=`${s.files_analysed} files analysed by chartedcode ${D.version}`+(s.parse_failures?`; ${s.parse_failures} could not be parsed`:'');
+function show(view){
+ if(!frames[view]){const q=new URLSearchParams();q.set('embed','1');if(theme())q.set('theme',theme());
+  if(view===params.get('view'))for(const [k,v] of params)if(!['view','theme','embed'].includes(k))q.set(k,v);
+  const f=Object.assign(document.createElement('iframe'),{title:TITLES[view],src:`${view}.html#${q}`});
+  // Chrome will not load a file: page into an opaque-origin frame, so the frames keep their own origin; the sandbox still blocks popups, forms and navigating the host.
+  f.setAttribute('sandbox','allow-scripts allow-same-origin');frames[view]=f;document.querySelector('main').append(f)}
+ for(const v of Object.keys(frames))frames[v].classList.toggle('hidden',v!==view);
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===view)));
+ const q=new URLSearchParams(location.hash.slice(1));q.set('view',view);history.replaceState(null,'','#'+q)}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.view));
+show(VIEWS.includes(params.get('view'))?params.get('view'):'deps');
+window.__index={get frames(){return Object.keys(frames)}};
+</script></body></html>
